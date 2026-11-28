@@ -1,16 +1,13 @@
 //! Prepare and verify the two-scenario South Guard referee route.
 use engine_lite::{
     audit_actions, audit_compare, audit_replay, fixed_match::{MatchState, carryover::CampaignCarryover},
-    native_addon, native_draws, wml::{self, Node}, wml_emit, scenario_bundle::Bundle,
+    native_addon, native_draws, wml, wml_emit, scenario_bundle::Bundle,
 };
-use std::{collections::BTreeSet, env, error::Error, fs, io, path::Path};
+use engine_lite::audit_replay::campaign::{children, veterans};
+use std::{env, error::Error, fs, io, path::Path};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const IDS: [&str; 2] = ["01_Born_to_the_Banner", "02_Proven_by_the_Sword"];
-
-fn children<'a>(node: &'a Node, name: &'a str) -> impl Iterator<Item = &'a Node> {
-    node.children.iter().filter(move |(tag, _)| tag == name).map(|(_, child)| child)
-}
 
 fn prepare(inputs: &Path, out: &Path, scripts: Option<&Path>) -> Result<()> {
     for (i, id) in IDS.iter().enumerate() {
@@ -26,27 +23,6 @@ fn prepare(inputs: &Path, out: &Path, scripts: Option<&Path>) -> Result<()> {
         }
     }
     Ok(())
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct Veteran { kind: String, experience: i32, gender: String, traits: Vec<String> }
-
-fn veterans(side: &Node) -> Result<Vec<(String, Veteran)>> {
-    let mut result = Vec::new();
-    let mut ids = BTreeSet::new();
-    for u in children(side, "unit") {
-        let id = u.attribute("id").ok_or("veteran has no id")?;
-        let traits = children(u, "modifications").flat_map(|m| children(m, "trait"))
-            .filter_map(|t| t.attribute("id").map(str::to_owned)).collect();
-        let veteran = Veteran {
-            kind: u.attribute("type").ok_or("veteran has no type")?.to_owned(),
-            experience: u.attribute("experience").unwrap_or("0").parse()?,
-            gender: u.attribute("gender").unwrap_or("male").to_owned(), traits,
-        };
-        if !ids.insert(id) { return Err(format!("duplicate veteran {id}").into()); }
-        result.push((id.to_owned(), veteran));
-    }
-    Ok(result)
 }
 
 /// Check authored route landmarks in the original recording after its rows have

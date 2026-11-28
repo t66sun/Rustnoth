@@ -63,8 +63,42 @@ $env:APPDATA = "$out/desktop-profile"
 & runs/sg-desktop/release/rustnoth_gui.exe --title "$out/campaign/_main.cfg" "$campaign/maps" "$out/core/_main.cfg" 5489 --wesnoth-root $stock
 ```
 
-从 Campaigns 选择 The South Guard 和 Civilian。第一回合将 Moreth 从 (14,5) 移到 (12,8)、Deoran 从 (15,5) 经 (10,7) 移到 (9,9)，再将 Moreth 移到 (11,9)。通过 Menu → Save Game 存档，退出进程，用同一命令启动，从标题 Load 读回。第二回合由 Moreth 进入 (9,10)，再由 Deoran 进入 (11,12)。第一关获胜后记下 Remaining gold 和 Retained gold，进入第二关检查顶部金币和四名驻军；在 7 回合期限前带 Deoran 进入 (22,13)，然后击败敌首领。从标题 Load 选择各关的胜利回放，点播放并核对终局。存档和回放位于 `$env:APPDATA/Rustnoth/saves`。桌面对手由 Rustnoth 自身的 AI 驱动，每局的实际动作以该局存档为准。
+从标题 Campaigns 选择 The South Guard。上面的预处理命令已把这份战役固定在 Civilian（EASY）；使用安装版战役列表时，选择 Civilian 与 Predictable。第一回合将 Moreth 从 (14,5) 移到 (12,8)、Deoran 从 (15,5) 经 (10,7) 移到 (9,9)，再将 Moreth 移到 (11,9)。通过 Menu → Save Game 存档，退出进程，用同一命令启动，从标题 Load 读回。第二回合由 Moreth 进入 (9,10)，再由 Deoran 进入 (11,12)。第一关获胜后记下 Remaining gold 和 Retained gold，进入第二关检查顶部金币和四名驻军；在 7 回合期限前带 Deoran 进入 (22,13)，然后击败敌首领。从标题 Load 选择各关的胜利回放，点播放并核对终局。存档和回放位于 `$env:APPDATA/Rustnoth/saves`。桌面对手由 Rustnoth 自身的 AI 驱动，每局的实际动作以该局存档为准。
 
 两关原版的战争迷雾和黑幕均关闭。逐格视野对拍照常执行。测实际揭雾耗时需使用相同地图、相同开局移动且仅给玩家阵营开启迷雾的单独样本。
 
 窗口条件、帧时间、恢复交互和拖动延迟的复跑步骤见 [Windows 战役路线计时](SOUTH_GUARD_TIMINGS.md)。
+
+## 用桌面胜利回放复跑同一局
+
+第一、二关结算时分别保存胜利回放。下面的命令从每关的起始种子、老兵和原始规则重新打开桌面回放。每次电脑行动都由桌面的正常 AI 重新选择。导出的文件含双方实际执行的动作，可直接交给原版。已有交付包时也可直接复用其中的 `actions` 目录。
+
+```powershell
+cargo build --locked --release --manifest-path rustnoth_gui/Cargo.toml --target-dir runs/sg-desktop --example verify_campaign_replay
+$desktopCheck = (Resolve-Path 'runs/sg-desktop/release/examples/verify_campaign_replay.exe').Path
+$actions = (New-Item -ItemType Directory "$out/desktop-actions").FullName
+$labels = 'Born to the Banner replay','Proven by the Sword replay'
+$slots = foreach ($label in $labels) {
+    $match = @(Get-ChildItem "$env:APPDATA/Rustnoth/saves" -Directory | Where-Object {
+        (Get-Content -Raw -LiteralPath (Join-Path $_.FullName 'name.txt')).Trim() -eq $label
+    })
+    if ($match.Count -ne 1) { throw "请在本次运行的独立存档目录中选择唯一的 $label" }
+    $match[0].FullName
+}
+for ($i = 0; $i -lt 2; $i++) {
+    & $desktopCheck export $slots[$i] "$actions/$($ids[$i]).tsv" "$out/desktop-$i.tsv"
+    if ($LASTEXITCODE) { throw "桌面回放导出失败 $($ids[$i])" }
+}
+python $driver $wesnoth $check $out "$out/from-desktop" --deterministic --fixed-actions $actions
+if ($LASTEXITCODE) { throw '原版与规则核心对拍失败' }
+for ($i = 0; $i -lt 2; $i++) {
+    & $desktopCheck verify $slots[$i] "$out/from-desktop/$($ids[$i])" "$out/verified-desktop-$i.tsv"
+    if ($LASTEXITCODE) { throw "桌面动作或状态首次分歧见输出 $($ids[$i])" }
+}
+python rustnoth_gui/tests/check_south_guard_replay.py $desktopCheck $slots[0] $slots[1] "$out/from-desktop"
+if ($LASTEXITCODE) { throw '损坏回放或首处分歧诊断未按预期报错' }
+```
+
+核对器读取本路线的格式 5 或 6 胜利回放。每个动作除了要和原版脚本一致，还需通过原版开局、双方逐格视野、单位、金币、村庄与结局的逐帧比较。对白和目标确认按桌面存档重放。原版的目标切换、随机数消耗、第一关结算与第二关种子由上一节的战役核对器检查。
+
+桌面核对器还会将第一关的实际结转金币、两边的老兵顺序和属性、第二关开局种子与同一份原版转关存档核对。负例在临时副本中截断胜利对白、改动结转比例或老兵身份，同时检验较早的状态分歧是否先于后续动作错误报告。

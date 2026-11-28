@@ -1,4 +1,5 @@
 //! Execute scripted actions and record referee snapshots for differential audits.
+pub mod campaign;
 
 use std::{collections::BTreeMap, error::Error, fmt, io};
 

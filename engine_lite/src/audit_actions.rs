@@ -4,6 +4,25 @@ use std::{error::Error, fmt, str::FromStr};
 
 use crate::{board::AttackChoice, fixed_match::Action, hex::Hex};
 
+/// Write desktop-recorded actions in the original referee's script format.
+pub fn write(mut out: impl std::io::Write, actions: &[Action]) -> std::io::Result<()> {
+    fn hex(at: Hex) -> std::io::Result<String> {
+        let (x,y) = at.to_wml().ok_or_else(|| std::io::Error::other("coordinate outside WML range"))?;
+        Ok(format!("{x}\t{y}"))
+    }
+    for action in actions {
+        match action {
+            Action::Move { from, to } => writeln!(out, "move\t{}\t{}", hex(*from)?, hex(*to)?)?,
+            Action::Attack(a) => writeln!(out, "attack\t{}\t{}\t{}", hex(a.from)?, hex(a.to)?, a.weapon)?,
+            Action::Recruit { to, unit_type } => writeln!(out, "recruit\t{}\t{unit_type}", hex(*to)?)?,
+            Action::Recall { to, unit_id } => writeln!(out, "recall\t{}\t{unit_id}", hex(*to)?)?,
+            Action::Disband { unit_id } => writeln!(out, "disband\t{unit_id}")?,
+            Action::EndTurn => writeln!(out, "end_turn")?,
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub struct ParseError {
     pub line: usize,
@@ -127,6 +146,13 @@ fn decimal<T: FromStr>(field: &str) -> Option<T> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn exported_desktop_commands_round_trip_through_the_stock_script_reader() {
+        let text = "move\t1\t2\t3\t4\nattack\t3\t4\t4\t4\t1\nrecruit\t2\t2\tBowman\nrecall\t5\t5\tSir Gerrick\ndisband\tGuard\nend_turn\n";
+        let mut out = Vec::new();
+        super::write(&mut out, &super::parse(text).unwrap()).unwrap();
+        assert_eq!(out, text.as_bytes());
+    }
     use super::*;
 
     #[test]

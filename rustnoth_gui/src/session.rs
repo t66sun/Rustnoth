@@ -1,5 +1,6 @@
 mod action_hints;
 mod enemy_moves;
+pub mod replay_audit;
 
 pub use action_hints::ActionHints;
 
@@ -291,17 +292,17 @@ impl<'rules> Session<'rules> {
     pub fn play_computer_recording_walk(&mut self, display: Option<&mut Option<engine_lite::fixed_match::walk::VisibleWalk>>)
         -> Result<bool, MatchError> {
         let seed = self.live_seed(self.computer_action.as_ref());
-        self.play_computer_display(seed, display)
+        self.play_computer_display(seed, display).map(|action| action.is_some())
     }
 
     pub(crate) fn play_computer_with_seed(&mut self, seed: Option<u32>) -> Result<bool, MatchError> {
-        self.play_computer_display(seed, None)
+        self.play_computer_display(seed, None).map(|action| action.is_some())
     }
 
     fn play_computer_display(&mut self, seed: Option<u32>,
-        display: Option<&mut Option<engine_lite::fixed_match::walk::VisibleWalk>>) -> Result<bool, MatchError> {
-        if self.dialogue().is_some() { return Ok(false); }
-        let Some(action) = self.computer_action.take() else { return Ok(false) };
+        display: Option<&mut Option<engine_lite::fixed_match::walk::VisibleWalk>>) -> Result<Option<Action>, MatchError> {
+        if self.dialogue().is_some() { return Ok(None); }
+        let Some(mut action) = self.computer_action.take() else { return Ok(None) };
         let result = match (&action, display, &self.observation) {
             (Action::Move { from, to }, Some(walk), Some(view)) =>
                 self.game.with_command_seed(seed, |game| game.move_for_viewer(*from, *to, view.side, walk)),
@@ -312,6 +313,7 @@ impl<'rules> Session<'rules> {
             // A castle hex offered through fog can turn out to be occupied.
             Err(MatchError::InvalidRecruit) if matches!(action, Action::Recruit { .. }) => {
                 self.game.step(Action::EndTurn)?;
+                action = Action::EndTurn;
             }
             Err(error) => return Err(error),
         }
@@ -323,7 +325,7 @@ impl<'rules> Session<'rules> {
         self.history.push(crate::save_replay::Event::Computer(seed));
         self.tutorial_undo = None;
         let _ = self.game.take_tutorial_undo_print();
-        Ok(true)
+        Ok(Some(action))
     }
 
     pub fn store_campaign_survivors(&self, route: &mut engine_lite::fixed_match::carryover::CampaignCarryover) {
