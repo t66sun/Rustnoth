@@ -101,7 +101,8 @@ impl FixedMatch<'_> {
         self.audit_snapshot_with_visibility(false)
     }
 
-    pub(crate) fn audit_snapshot_with_visibility(&self, all_sides: bool) -> Snapshot {
+    /// Complete visibility is for referee exports and differential replay only.
+    pub fn audit_snapshot_with_visibility(&self, all_sides: bool) -> Snapshot {
         Snapshot {
             state: self.state(),
             gold: self.gold.clone(),
