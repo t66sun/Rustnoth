@@ -251,6 +251,7 @@ struct BoardData {
     restore: Option<saved_game::Restore>,    lesson: Option<tutorial::Lesson>,
     scenario: Bundle,
     story: Vec<story::Part>,
+    default_objectives: render::objectives::ScenarioDefault,
     skip_turn_confirmation: Vec<bool>,
     turn_names: Vec<String>,
     assets: AssetCatalog,
@@ -266,7 +267,7 @@ impl BoardData {
         if !images.is_dir() {
             return Err(format!("Wesnoth image directory is missing at {}", images.display()).into());
         }
-        let (scenario, (assets, title, story, skip_turn_confirmation, turn_names, tutorial_award, fresh_command_seeds)) =
+        let (scenario, (assets, title, story, default_objectives, skip_turn_confirmation, turn_names, tutorial_award, fresh_command_seeds)) =
             Bundle::parse_with_core_and(source, core, |sources| {
                 let config = sources.scenario;
                 let fresh_command_seeds = sources.bundle.attribute("rustnoth_interactive_rng") == Some("yes")
@@ -274,7 +275,7 @@ impl BoardData {
                 let assets = AssetCatalog::from_board(&wesnoth_root, sources)?;
                 let title = config.attribute("name").filter(|name| !name.is_empty()).unwrap_or("Scenario").to_owned();
                 let story = story::read(config, &title);
-                Ok((assets, title, story, end_turn::side_overrides(config),
+                Ok((assets, title, story, render::objectives::ScenarioDefault::read(config), end_turn::side_overrides(config),
                     turn_notice::names(config), title_screen::tutorial_progress::Award::from_victory(config),
                     fresh_command_seeds))
             })?;
@@ -285,6 +286,7 @@ impl BoardData {
             lesson: None,
             tutorial_award,
             story,
+            default_objectives,
             skip_turn_confirmation,
             turn_names,
             assets,
@@ -407,7 +409,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             continue;
         }
         let mut commands = map_menus::available(
-            session.has_authored_objectives(),
+            session.observation().is_some(),
             session.observation().is_some_and(|view| view.units.iter().any(|unit| unit.side == view.side)),
             session.observation().and_then(|v| map_menus::next_unit(v, selection.unit())).is_some(),
             session.legal_actions(),
@@ -429,7 +431,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         }
         let auto_objectives = !walking && session.has_objective_notice();
         let top = if walking || dialogue_open || auto_objectives { map_menus::Response {handled:false,command:None} } else { top_menu.input(&commands) };
-        let show_objectives = auto_objectives || session.has_authored_objectives() && !walking && !dialogue_open
+        let show_objectives = auto_objectives || session.observation().is_some() && !walking && !dialogue_open
             && (top.command == Some(map_menus::Command::Objectives) || !top.handled && render::objectives::hotkey());
         let unit_list = top.command == Some(map_menus::Command::UnitList)
             || !walking && !dialogue_open && !show_objectives && !top.handled && commands.contains(&map_menus::Command::UnitList)
@@ -896,7 +898,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         }
         if show_objectives {
             let contents = if auto_objectives { session.objectives().cloned() } else { session.evaluate_objectives() };
-            render::objectives::show(&contents.unwrap_or_default(), &data.title, &locale, &mut art, &data.wesnoth_root).await;
+            render::objectives::show(contents.as_ref(), &data.default_objectives, &data.title, &locale, &mut art, &data.wesnoth_root).await;
             session.acknowledge_objectives();
             continue;
         }
