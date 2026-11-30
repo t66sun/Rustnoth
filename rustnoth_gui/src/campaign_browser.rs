@@ -55,7 +55,7 @@ impl Browser {
             route.gold.transfer_to(scenario);
         }
         let mut source = Vec::new();
-        wml_emit::write_config(&mut source, &selected)?;
+        wml_emit::write_translatable_config(&mut source, &selected)?;
         BoardData::from_source(&source, &self.core, self.maps.clone().unwrap_or_default(), self.root.clone(), route.scenario_seed(self.seed))
     }
 

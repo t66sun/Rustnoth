@@ -114,6 +114,7 @@ pub(in crate) struct Art {
     checkbox: [Option<Texture2D>; 2],
     bindings: HashMap<String, String>,
     entries: HashMap<&'static str, Entry>,
+    scenario_entries: HashMap<usize, (engine_lite::wml::Value, String, Entry)>,
     turn_entries: HashMap<(crate::turn_history::Mode, i32), Entry>,
 }
 
@@ -149,7 +150,7 @@ impl Art {
         let checkbox = ["checkbox.png", "checkbox-pressed.png"]
             .map(|name| crate::render::load_greyscale(&images.join("buttons").join(name)));
         Self { root: images, fonts, button_text, buttons, background, default_zoom_icon, checkbox,
-            focus, entries: HashMap::new(), turn_entries: HashMap::new(),
+            focus, entries: HashMap::new(), scenario_entries: HashMap::new(), turn_entries: HashMap::new(),
             bindings: bindings(&fs::read_to_string(root.join("data/core/hotkeys.cfg")).unwrap_or_default()) }
     }
 
@@ -162,6 +163,7 @@ impl Art {
 
     pub(crate) fn prepare(&mut self, commands: &[Command], locale: &Locale, fallback: Option<&Font>) {
         for command in commands.iter().chain(&Command::ZOOM) {
+            if matches!(command, Command::Scenario(_, _)) { continue; }
             let (id, msgid) = command.metadata();
             if let Command::GoTurn(mode, round) = *command {
                 self.turn_entries.entry((mode, round)).or_insert_with(|| Entry {
@@ -181,8 +183,20 @@ impl Art {
         }
     }
 
+    pub(crate) fn prepare_scenario(&mut self, index: usize, label: &engine_lite::wml::Value, image: &str,
+        assets: &rustnoth_gui::assets::AssetCatalog, root: &Path, locale: &mut Locale, fallback: Option<&Font>) {
+        if self.scenario_entries.get(&index).is_some_and(|(old, icon, _)| old == label && icon == image) { return; }
+        let name = locale.value(root, label);
+        let icon = crate::render::combat_motion::sprite(assets,
+            if image.is_empty() { "buttons/WML-custom.png" } else { image }, None);
+        let entry = Entry { icon, name: self.fonts.caption(&name, 15, [215; 3], fallback),
+            shortcut: self.fonts.caption("", 15, [215; 3], fallback) };
+        self.scenario_entries.insert(index, (label.clone(), image.into(), entry));
+    }
+
     fn entry(&self, command: Command) -> &Entry {
         match command {
+            Command::Scenario(index, _) => &self.scenario_entries[&index].2,
             Command::GoTurn(mode, round) => &self.turn_entries[&(mode, round)],
             _ => &self.entries[command.metadata().0],
         }
@@ -245,7 +259,8 @@ impl Art {
                 }
             } else if let Some(icon) = icon.or(item.icon.as_ref()) {
                 draw_texture_ex(icon, r.x+5.*s, (r.center().y-9.*s).floor(), WHITE, DrawTextureParams {
-                    source: Some(Rect::new(3.,3.,18.,18.)), dest_size: Some(vec2(18.*s,18.*s)), ..Default::default()
+                    source: (!matches!(cmd, Command::Scenario(_, _))).then_some(Rect::new(3.,3.,18.,18.)),
+                    dest_size: Some(vec2(18.*s,18.*s)), ..Default::default()
                 });
             }
             item.name.draw(r.x + 12.*s + layout.icon_width, r.center().y, s, font);

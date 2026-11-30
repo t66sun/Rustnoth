@@ -287,6 +287,14 @@ impl<'data> FixedMatch<'data> {
             .map(|change| (change, primary, speaker_ids, 0usize)).collect();
         while let Some((change, primary, speaker_ids, depth)) = pending.pop() {
             let capture = match change {
+                BoardChange::SetMenu(update) => {
+                    update.install(&mut self.scenario.events.menus);
+                    continue;
+                }
+                BoardChange::ClearMenu(ids) => {
+                    for id in ids { self.scenario.events.menus.remove(&id); }
+                    continue;
+                }
                 BoardChange::Register(handler) => {
                     self.scenario.events.register(*handler);
                     continue;
@@ -556,6 +564,29 @@ impl<'data> FixedMatch<'data> {
         let items = &self.scenario.events.items;
         if items.is_empty() { return Vec::new(); }
         items.visible_images(&self.effective_vision(side), &settings.team_names)
+    }
+
+    /// Sorted scenario context commands available to the active human view.
+    pub fn scenario_menu<'a>(&'a self, view: &Observation, at: Hex) -> Vec<(usize, &'a str, &'a crate::wml::Value, &'a str)> {
+        if !matches!(self.state, MatchState::Playing(turn) if turn.side == view.side)
+            || at.x < 0 || at.y < 0 || at.x >= view.width || at.y >= view.height {
+            return Vec::new();
+        }
+        self.scenario.events.menus.iter().filter_map(|(id, item)| {
+            let (caption, image) = item.presentation(view, at)?;
+            if !item.available_types(|id, variation| self.scenario.board.unit_type(id)
+                .is_some_and(|kind| supports_unit(kind.variation(variation)))) { return None; }
+            Some((id.as_str(), caption, image))
+        }).enumerate().map(|(index, (id, caption, image))| (index, id, caption, image)).collect()
+    }
+
+    pub fn execute_scenario_menu(&mut self, id: &str, at: Hex) -> Result<(), MatchError> {
+        let MatchState::Playing(turn) = self.state else { return Err(MatchError::Finished) };
+        let view = self.observation_for(turn.side).ok_or(MatchError::ActionUnavailable)?;
+        if !self.scenario_menu(&view, at).iter().any(|row| row.1 == id) {
+            return Err(MatchError::ActionUnavailable);
+        }
+        self.with_events_at(Some(at), None, |events, state| events.run_menu(id, at, state))
     }
 
     /// Projects the current board for a match side, including after the match ends.
