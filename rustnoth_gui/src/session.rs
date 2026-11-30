@@ -1,5 +1,7 @@
 mod action_hints;
 mod enemy_moves;
+#[cfg(test)]
+mod scenario_menu_tests;
 mod undo;
 pub mod whiteboard;
 pub mod replay_audit;
@@ -90,7 +92,8 @@ impl<'rules> Session<'rules> {
         Self::with_players(game, Players::HotSeat)
     }
 
-    pub fn with_players(game: FixedMatch<'rules>, players: Players) -> Self {
+    pub fn with_players(mut game: FixedMatch<'rules>, players: Players) -> Self {
+        game.enable_statistics();
         let mut session = Self {
             economy: None, tutorial_hint: String::new(), tutorial_undo: None,
             animate_combat: false, live_command_seed: None, seed_moves_and_recruits: false, last_combat: None,
@@ -178,6 +181,10 @@ impl<'rules> Session<'rules> {
     pub fn side_status(&self) -> Vec<engine_lite::fixed_match::status_table::SideStatus> {
         self.observation().map(|v| self.game.status_table(v, |side| self.players.controller(&self.game, side)))
             .unwrap_or_default()
+    }
+
+    pub fn statistics(&self) -> Option<&engine_lite::fixed_match::statistics::SideStatistics> {
+        self.game.statistics(self.observation()?.side)
     }
 
     pub fn history(&self) -> &[crate::save_replay::Event] { &self.history }
@@ -391,6 +398,23 @@ impl<'rules> Session<'rules> {
 
     pub fn global_time_of_day(&self) -> Option<&engine_lite::time_of_day::TimeOfDay> {
         self.game.global_time_of_day()
+    }
+
+    pub fn scenario_menu(&self, at: Hex) -> Vec<(usize, &str, &engine_lite::wml::Value, &str)> {
+        if self.computer_action.is_some() || self.dialogue().is_some() { return Vec::new(); }
+        self.observation().map_or_else(Vec::new, |view| self.game.scenario_menu(view, at))
+    }
+
+    pub fn activate_scenario_menu(&mut self, at: Hex, id: &str) -> Result<(), MatchError> {
+        if self.computer_action.is_some() || self.dialogue().is_some() {
+            return Err(MatchError::ActionUnavailable);
+        }
+        self.game.execute_scenario_menu(id, at)?;
+        self.history.push(crate::save_replay::Event::ScenarioMenu(at, id.into()));
+        self.redo = Default::default();
+        self.tutorial_undo = None;
+        self.refresh();
+        Ok(())
     }
 
     pub fn observation(&self) -> Option<&Observation> {

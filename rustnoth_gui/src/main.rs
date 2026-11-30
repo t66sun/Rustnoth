@@ -43,6 +43,7 @@ mod save_dialog;
 mod save_map;
 mod unit_list;
 mod status_table;
+mod statistics;
 mod scenario_report;
 mod screenshot;
 mod title_screen;
@@ -541,6 +542,11 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         if menu.is_none() {
             if let Some(target) = hovered {
                 map_menus::castle_commands(&mut commands, target, session.legal_actions());
+                for (index, _, label, image) in session.scenario_menu(target) {
+                    top_art.prepare_scenario(index, label, image, &data.assets, &data.wesnoth_root,
+                        &mut locale, art.font.as_ref());
+                    commands.push(map_menus::Command::Scenario(index, target));
+                }
             }
             if let Some(command) = terrain_command { commands.push(command); }
             if let Some(at) = described {
@@ -649,11 +655,20 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             || !input_blocked && map_menus::command_hotkey(KeyCode::B)) {
             session.show_best_enemy_moves(camera.hex_at(Vec2::from(mouse_position()).to_array()));
         }
+        let mut denial_message = None;
         let board_command = top.command.or_else(|| {
             if !input_blocked && menu.is_none() { map_menus::zoom_hotkey() } else { None }
         });
         let mut planned_action = None;
         match board_command {
+            Some(map_menus::Command::Scenario(index, at)) => {
+                if let Some((_, id, _, _)) = session.scenario_menu(at).into_iter().find(|row| row.0 == index) {
+                    let id = id.to_owned();
+                    session.activate_scenario_menu(at, &id)?;
+                    selection.clear();
+                    if let Some(view) = session.observation() { art.load(view, &data.assets, &session); }
+                }
+            }
             Some(map_menus::Command::Planning(active)) => {
                 session.whiteboard.active = !active;
                 art.announce_planning(!active, &data.wesnoth_root, &locale);
@@ -721,10 +736,8 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 }
             }
             Some(map_menus::Command::Recall | map_menus::Command::RecallAt(_)) if session.empty_recall_sites().is_some() => {
-                let text = locale.game(if data.disallow_recall { "You are separated from your soldiers and may not recall them." }
-                    else { "There are no troops available to recall.\n(You must have veteran survivors from a previous scenario.)" });
-                turn_notice::over_board(&data.wesnoth_root, art.font.as_ref(), text).await;
-                continue;
+                denial_message = Some(locale.game(if data.disallow_recall { "You are separated from your soldiers and may not recall them." }
+                    else { "There are no troops available to recall.\n(You must have veteran survivors from a previous scenario.)" }).to_owned());
             }
             Some(cmd @ (map_menus::Command::Recruit | map_menus::Command::RecruitAt(_) | map_menus::Command::Recall | map_menus::Command::RecallAt(_))) => {
                 let target = match cmd {
@@ -887,7 +900,6 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         let mut followup_advancement = None;
         let mut end_prompt = None;
         let mut attack_dialog = None;
-        let mut denial_message = None;
         let mut selected_student = false;
         let mut executing_to = match &planned_action { Some(Action::Move {to, ..}) => Some(*to), _ => None };
         let mut requested = if planned_action.is_some() {
@@ -1231,6 +1243,15 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                     Ok(()) => format!("Saved {name}"),
                     Err(e) => format!("Save failed: {e}"),
                 });
+            }
+            next_frame().await;
+            continue;
+        }
+        if top.command == Some(map_menus::Command::Statistics)
+            && let (Some(stats), Some(view)) = (session.statistics(), session.observation())
+        {
+            if let Err(error) = statistics::show(&data, stats, view.side, players, &mut locale, &art).await {
+                message = Some(error.to_string());
             }
             next_frame().await;
             continue;

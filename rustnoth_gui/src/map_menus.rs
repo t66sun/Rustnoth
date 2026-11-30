@@ -15,11 +15,13 @@ enum Group {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Command {
+    Scenario(usize, Hex),
     Turns(Mode),
     GoTurn(Mode, i32),
     SaveLoadHelp,
     Objectives,
     StatusTable,
+    Statistics,
     UnitList,
     Dialog(BattleDialog),
     Save,
@@ -64,6 +66,7 @@ impl Command {
     // The descriptions are msgids in the wesnoth-lib translation catalog.
     fn metadata(self) -> (&'static str, &'static str) {
         match self {
+            Self::Scenario(_, _) => ("", ""),
             Self::Turns(Mode::Load) => ("menu-autosaves", "Load Turn..."),
             Self::Turns(Mode::Replay) => ("menu-quickreplay", "Replay Turn..."),
             Self::GoTurn(Mode::Load, 0) => ("quickload", "Back to Start"),
@@ -74,6 +77,7 @@ impl Command {
             Self::UnitList => ("unitlist", "Unit List"),
             Self::Objectives => ("objectives", "Objectives"),
             Self::StatusTable => ("statustable", "Status Table"),
+            Self::Statistics => ("statistics", "Statistics"),
             Self::Save => ("save", "Save Game"),
             Self::SaveReplay => ("savereplay", "Save Replay"),
             Self::SaveMap => ("savemap", "Save Map"),
@@ -224,6 +228,7 @@ pub(super) fn available(objectives: bool, units: bool, can_cycle: bool, actions:
     }
     commands.push(Command::Dialog(BattleDialog::Achievements));
     commands.push(Command::StatusTable);
+    commands.push(Command::Statistics);
     if units { commands.push(Command::UnitList); }
     commands.extend([
         Command::Dialog(BattleDialog::Load),
@@ -320,6 +325,8 @@ pub(super) fn order_shortcut(commands: &[Command], pressed: impl Fn(KeyCode) -> 
         Command::Recruit
     } else if !shift && alt && !ctrl && !cmd && pressed(S) {
         Command::StatusTable
+    } else if !shift && !alt && !ctrl && !cmd && pressed(S) {
+        Command::Statistics
     } else if !shift && alt && !ctrl && !cmd && pressed(R) {
         Command::Recall
     } else {
@@ -333,16 +340,16 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
         .iter()
         .copied()
         .filter(|c| match group {
-            Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::StatusTable | Command::UnitList | Command::Turns(_) | Command::Save | Command::SaveReplay | Command::SaveMap | Command::ChatLog | Command::Quit | Command::QuitDesktop),
+            Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::StatusTable | Command::Statistics | Command::UnitList | Command::Turns(_) | Command::Save | Command::SaveReplay | Command::SaveMap | Command::ChatLog | Command::Quit | Command::QuitDesktop),
             Group::Turns(mode) => *c == Command::SaveLoadHelp || matches!(c, Command::GoTurn(m, _) if *m == mode),
             Group::Actions => matches!(c, Command::Planning(_) | Command::ExecutePlan | Command::ExecuteAllPlans | Command::DeletePlan | Command::NextUnit | Command::Speak | Command::EnterCommand | Command::Recruit | Command::Recall | Command::Undo | Command::Redo | Command::ShowEnemyMoves | Command::BestEnemyMoves | Command::DelayShroud(_) | Command::UpdateShroud | Command::LabelSettings),
-            Group::Context => matches!(c, Command::ExecutePlan | Command::DeletePlan | Command::MovePlanUp | Command::MovePlanDown | Command::Undo | Command::Redo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::Rename(_) | Command::RecruitAt(_) | Command::RecallAt(_) | Command::SetLabel(_) | Command::ClearLabels),
+            Group::Context => matches!(c, Command::ExecutePlan | Command::DeletePlan | Command::MovePlanUp | Command::MovePlanDown | Command::Undo | Command::Redo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::Rename(_) | Command::RecruitAt(_) | Command::RecallAt(_) | Command::Scenario(_, _) | Command::SetLabel(_) | Command::ClearLabels),
         })
         .collect();
     if group == Group::Context {
         entries.extend(Command::ZOOM);
         entries.sort_by_key(|c| match c {
-            Command::RecruitAt(_) => 0, Command::RecallAt(_) => 1, Command::Undo | Command::Redo => 2,
+            Command::RecruitAt(_) => -1, Command::RecallAt(_) => 0, Command::Scenario(_, _) => 1, Command::Undo | Command::Redo => 2,
             Command::ExecutePlan => 3, Command::DeletePlan => 4,
             Command::MovePlanUp => 5, Command::MovePlanDown => 6,
             Command::DescribeTerrain(_) => 7, Command::Describe(_) => 8,
@@ -523,6 +530,16 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scenario_menu_commands_keep_wml_order_after_castle_orders_and_before_undo() {
+        let at = Hex { x: 3, y: 5 };
+        let commands = [Command::Undo, Command::RecallAt(at), Command::Scenario(2, at),
+            Command::RecruitAt(at), Command::Scenario(4, at)];
+        assert_eq!(&items(Group::Context, &commands)[..5], &[Command::RecruitAt(at), Command::RecallAt(at),
+            Command::Scenario(2, at), Command::Scenario(4, at), Command::Undo]);
+        assert!(!items(Group::Actions, &commands).contains(&Command::Scenario(2, at)));
+        assert!(!items(Group::Menu, &commands).contains(&Command::Scenario(2, at)));
+    }
     #[test]
     fn show_hide_labels_follows_enemy_moves_in_actions_only() {
         let commands = [Command::LabelSettings, Command::ShowEnemyMoves];
@@ -737,9 +754,10 @@ mod tests {
         use BattleDialog::*;
         use Command::*;
         assert_eq!(items(Group::Menu, &available(true, true, true, &[])),
-            [Objectives, Dialog(Achievements), StatusTable, UnitList, Dialog(Load), Turns(Mode::Load), Turns(Mode::Replay), Save, SaveReplay, SaveMap, ChatLog, Dialog(Preferences), Dialog(Help), Quit, QuitDesktop]);
+            [Objectives, Dialog(Achievements), StatusTable, Statistics, UnitList, Dialog(Load), Turns(Mode::Load), Turns(Mode::Replay), Save, SaveReplay, SaveMap, ChatLog, Dialog(Preferences), Dialog(Help), Quit, QuitDesktop]);
         assert_eq!(items(Group::Menu, &available(false, false, false, &[])),
-            [Dialog(Achievements), StatusTable, Dialog(Load), Turns(Mode::Load), Turns(Mode::Replay), Save, SaveReplay, SaveMap, ChatLog, Dialog(Preferences), Dialog(Help), Quit, QuitDesktop]);
+            [Dialog(Achievements), StatusTable, Statistics, Dialog(Load), Turns(Mode::Load), Turns(Mode::Replay), Save, SaveReplay, SaveMap, ChatLog, Dialog(Preferences), Dialog(Help), Quit, QuitDesktop]);
+        assert_eq!(order_shortcut(&[Statistics, StatusTable], |key| key == KeyCode::S, |_| false), Some(Statistics));
         assert_eq!(order_shortcut(&[StatusTable], |key| key == KeyCode::S, |key| key == KeyCode::LeftAlt), Some(StatusTable));
     }
 

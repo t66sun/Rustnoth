@@ -10,6 +10,7 @@ use std::io;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
+    ScenarioMenu(Hex, String),
     Rename(Hex, String),
     Player(Action, Option<String>, Option<u32>),
     Computer(Option<u32>),
@@ -37,6 +38,7 @@ pub fn invalid(reason: &str) -> io::Error {
 impl Event {
     pub fn apply(&self, session: &mut Session<'_>) -> Result<(), Box<dyn std::error::Error>> {
         match self {
+            Self::ScenarioMenu(at, id) => session.activate_scenario_menu(*at, id)?,
             Self::Rename(position, name) if session.rename_unit(*position, name) => {}
             Self::Player(action, choice, seed) => {
                 session.apply_with_seed(action.clone(), choice.as_deref(), None, *seed)?;
@@ -62,6 +64,11 @@ impl Event {
             set(n, y, p.y)
         };
         let kind = match self {
+            Self::ScenarioMenu(position, id) => {
+                at(&mut node, "x", "y", *position);
+                set(&mut node, "id", id);
+                "scenario_menu"
+            }
             Self::Rename(position, name) => {
                 at(&mut node, "x", "y", *position);
                 set(&mut node, "name", name);
@@ -139,6 +146,7 @@ impl Event {
         }
         .map(|s| s.parse::<u32>()).transpose().map_err(|_| invalid("Invalid saved command seed"))?;
         let action = match kind {
+            "scenario_menu" => return Ok(Self::ScenarioMenu(hex("x", "y")?, field("id")?.into())),
             "rename" => return Ok(Self::Rename(hex("x", "y")?, field("name")?.to_owned())),
             "computer" => return Ok(Self::Computer(seed)),
             "dismiss_dialogue" => return Ok(Self::Dismiss),
