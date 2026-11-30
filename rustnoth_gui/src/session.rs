@@ -1,5 +1,7 @@
 mod action_hints;
 mod enemy_moves;
+mod undo;
+pub mod whiteboard;
 pub mod replay_audit;
 
 pub use action_hints::ActionHints;
@@ -69,14 +71,17 @@ pub struct Session<'rules> {
     tutorial_undo: Option<(usize, Hex, engine_lite::wml::Value)>,
     players: Players,
     history: Vec<crate::save_replay::Event>,
+    redo: undo::Redo,
     economy: Option<engine_lite::income::EconomyReport>,
     attack_cursor: crate::attack_route::Cursor,
     enemy_moves: enemy_moves::Display,
+    pub whiteboard: whiteboard::Whiteboard,
     hovered_move: Option<(Hex, Hex)>,
     route: Option<engine_lite::fixed_match::move_preview::MovePreview>,
     computer_action: Option<Action>,
     observation: Option<Observation>,
     legal_actions: Vec<Action>,
+    empty_recall_sites: Option<std::collections::BTreeSet<Hex>>,
     action_hints: RefCell<ActionHints>,
 }
 
@@ -90,9 +95,12 @@ impl<'rules> Session<'rules> {
             economy: None, tutorial_hint: String::new(), tutorial_undo: None,
             animate_combat: false, live_command_seed: None, seed_moves_and_recruits: false, last_combat: None,
             enemy_moves: Default::default(),
+            redo: Default::default(),
+            whiteboard: Default::default(),
             attack_cursor: Default::default(), hovered_move: None, route: None,
             dialogue: Default::default(), game, players, history: Vec::new(), observation: None, legal_actions: Vec::new(), computer_action: None,
             action_hints: RefCell::default(),
+            empty_recall_sites: None,
         };
         session.refresh();
         session
@@ -105,6 +113,7 @@ impl<'rules> Session<'rules> {
         self.route = None;
         self.computer_action = None;
         self.legal_actions.clear();
+        self.empty_recall_sites = None;
         self.action_hints.get_mut().invalidate();
         match self.game.state() {
             MatchState::Playing(turn) => {
@@ -114,6 +123,7 @@ impl<'rules> Session<'rules> {
                     if self.game.tutorial_end_turn_denial().is_some() {
                         actions.retain(|action| *action != Action::EndTurn);
                     }
+                    self.empty_recall_sites = self.game.empty_recall_sites(&view);
                     self.observation = Some(view);
                     self.legal_actions = actions;
                 } else {
@@ -137,6 +147,7 @@ impl<'rules> Session<'rules> {
             }
         }
         self.economy = self.observation.as_ref().and_then(|view| self.game.economy_for(view));
+        self.whiteboard.refresh(&self.game, &self.legal_actions);
         if let Some(viewer) = self.observation.as_ref().map(|view| view.side) {
             self.collect_presentation(viewer, true);
         }
@@ -328,6 +339,7 @@ impl<'rules> Session<'rules> {
             self.computer_action = Some(Action::EndTurn);
         }
         self.history.push(crate::save_replay::Event::Computer(seed));
+        self.redo = Default::default();
         self.tutorial_undo = None;
         let _ = self.game.take_tutorial_undo_print();
         Ok(Some(action))
@@ -410,8 +422,31 @@ impl<'rules> Session<'rules> {
         true
     }
 
+    pub fn shroud_updates_delayed(&self) -> Option<bool> {
+        if self.has_computer_action() || self.dialogue().is_some() { return None; }
+        self.game.shroud_updates_delayed()
+    }
+
+    pub fn toggle_shroud_updates(&mut self) -> bool {
+        if self.shroud_updates_delayed().is_none() || !self.game.toggle_shroud_updates() { return false; }
+        self.history.push(crate::save_replay::Event::ToggleShroudUpdates);
+        self.refresh();
+        true
+    }
+
+    pub fn update_shroud_now(&mut self) -> bool {
+        if self.shroud_updates_delayed() != Some(true) || !self.game.update_shroud_now() { return false; }
+        self.history.push(crate::save_replay::Event::UpdateShroudNow);
+        self.refresh();
+        true
+    }
+
     pub fn known_border(&self) -> engine_lite::map::KnownBorder<'_> {
         self.observation.as_ref().map(|view| self.game.known_border(view.side)).unwrap_or_default()
+    }
+
+    pub fn export_map(&self) -> Option<String> {
+        self.observation.as_ref().map(|view| self.game.export_map(view))
     }
 
     pub fn map_item_images(&self) -> Vec<(Hex, &str)> {
@@ -458,6 +493,23 @@ impl<'rules> Session<'rules> {
         self.game.unit_report(self.observation.as_ref()?.side, position, pointer)
     }
 
+    fn rename_side(&self) -> Option<usize> {
+        let view = self.observation.as_ref()?;
+        (self.computer_action.is_none() && self.players.controller(&self.game, view.side) == SideController::Human)
+            .then_some(view.side)
+    }
+
+    pub fn renamable_name(&self, position: Hex) -> Option<&str> {
+        self.game.renamable_name(self.rename_side()?, position)
+    }
+
+    pub fn rename_unit(&mut self, position: Hex, name: &str) -> bool {
+        let Some(side) = self.rename_side() else { return false };
+        if !self.game.rename_unit(side, position, name) { return false; }
+        self.history.push(crate::save_replay::Event::Rename(position, name.to_owned()));
+        true
+    }
+
     pub fn can_finish_attack(&self, preview: &engine_lite::fixed_match::attack_preview::AttackPreview) -> bool {
         self.legal_actions.contains(&Action::Attack(preview.choice)) && preview.matches_current(&self.game)
     }
@@ -483,6 +535,10 @@ impl<'rules> Session<'rules> {
     pub fn recall_info(&self, id: &str) -> Option<RecallInfo<'_>> {
         if self.computer_action.is_some() { return None; }
         self.game.recall_info(id)
+    }
+
+    pub fn empty_recall_sites(&self) -> Option<&std::collections::BTreeSet<Hex>> {
+        self.empty_recall_sites.as_ref()
     }
 
     pub fn apply(&mut self, action: Action) -> Result<MatchState, MatchError> {
@@ -513,6 +569,7 @@ impl<'rules> Session<'rules> {
             _ => None,
         };
         self.history.push(crate::save_replay::Event::Player(action, attacker.map(str::to_owned), seed));
+        self.redo = Default::default();
         self.refresh();
         Ok(state)
     }
@@ -546,6 +603,106 @@ fn computer_choice(view: &Observation, actions: &[Action]) -> Action {
 mod tests {
     use super::*;
     use engine_lite::{board::AttackChoice, hex::Hex, scenario_bundle::Bundle};
+
+    #[test]
+    fn delayed_shroud_withholds_scouted_enemies_and_replays_the_players_updates() {
+        use crate::save_replay::Event;
+        let source = r#"
+[terrain_type]
+id=flat
+string=Gg
+[/terrain_type]
+[units]
+[unit_type]
+id=Scout
+movement=6
+vision=0
+hitpoints=25
+[movement_costs]
+flat=1
+[/movement_costs]
+[attack]
+range=melee
+damage=2
+number=1
+[/attack]
+[/unit_type]
+[/units]
+[scenario]
+map_data="Xv,Xv,Xv,Xv,Xv,Xv,Xv
+Xv,1 Gg,Gg,Gg,Gg,2 Gg,Xv
+Xv,Xv,Xv,Xv,Xv,Xv,Xv"
+[side]
+type=Scout
+fog=yes
+[/side]
+[side]
+type=Scout
+[/side]
+[/scenario]"#;
+        let bundle = Bundle::parse(source.as_bytes()).unwrap();
+        let start = || Session::new(bundle.start(2, |_| unreachable!()).unwrap());
+        let mut game = start();
+        let at = |x| Hex { x, y: 0 };
+        assert_eq!(game.shroud_updates_delayed(), Some(false));
+        assert!(!game.update_shroud_now());
+        assert!(game.toggle_shroud_updates());
+        game.apply(Action::Move { from: at(0), to: at(3) }).unwrap();
+        let enemy = |session: &Session<'_>| session.observation().unwrap().units.iter().any(|u| u.side == 2);
+        assert!(game.can_undo_move());
+        let mut immediate = start();
+        immediate.apply(Action::Move { from: at(0), to: at(1) }).unwrap();
+        assert!(!immediate.can_undo_move());
+        // Cancel the pending move, then commit sight. Its undone route must stay secret.
+        let mut canceled = start();
+        canceled.toggle_shroud_updates();
+        canceled.apply(Action::Move { from: at(0), to: at(3) }).unwrap();
+        assert_eq!(canceled.undo_move(|| Ok(start())).unwrap(), Some(at(0)));
+        assert!(canceled.update_shroud_now());
+        assert!(!enemy(&canceled));
+        assert!(canceled.redo_moves().is_empty());
+        assert!(!enemy(&game));
+        assert!(!game.legal_actions().iter().any(|a| matches!(a, Action::Attack(_))));
+
+        let mut resumed = start();
+        for event in game.history() { Event::decode(&event.encode()).unwrap().apply(&mut resumed).unwrap(); }
+        assert_eq!(resumed.shroud_updates_delayed(), Some(true));
+        assert!(!enemy(&resumed));
+        assert!(game.update_shroud_now());
+        assert!(!game.can_undo_move());
+        Event::decode(&game.history().last().unwrap().encode()).unwrap().apply(&mut resumed).unwrap();
+        assert_eq!(game.observation(), resumed.observation());
+        assert!(enemy(&resumed));
+        assert!(resumed.legal_actions().iter().any(|a| matches!(a, Action::Attack(_))));
+        assert_eq!(resumed.shroud_updates_delayed(), Some(true));
+        resumed.apply(Action::EndTurn).unwrap();
+        assert_eq!(resumed.shroud_updates_delayed(), None);
+        assert!(!resumed.toggle_shroud_updates());
+        resumed.apply(Action::EndTurn).unwrap();
+        assert_eq!(resumed.shroud_updates_delayed(), Some(true));
+
+        let mut toggled = start();
+        assert!(toggled.toggle_shroud_updates());
+        toggled.apply(Action::Move { from: at(0), to: at(3) }).unwrap();
+        assert!(toggled.toggle_shroud_updates());
+        assert!(enemy(&toggled));
+        assert_eq!(toggled.shroud_updates_delayed(), Some(false));
+
+        let black = Bundle::parse(source.replace("fog=yes", "shroud=yes\nauto_shroud=no").as_bytes()).unwrap();
+        let mut exploring = Session::new(black.start(2, |_| unreachable!()).unwrap());
+        assert_eq!(exploring.shroud_updates_delayed(), Some(true));
+        exploring.apply(Action::Move { from: at(0), to: at(1) }).unwrap();
+        let known = |s: &Session<'_>| s.observation().unwrap().tiles.iter().any(|t| t.position == at(2));
+        assert!(!known(&exploring));
+        assert!(exploring.update_shroud_now());
+        assert!(known(&exploring));
+        // Returning home before ending the turn still explores the travelled trail.
+        exploring.apply(Action::Move { from: at(1), to: at(2) }).unwrap();
+        exploring.apply(Action::Move { from: at(2), to: at(0) }).unwrap();
+        exploring.apply(Action::EndTurn).unwrap();
+        exploring.apply(Action::EndTurn).unwrap();
+        assert!(exploring.observation().unwrap().tiles.iter().any(|t| t.position == at(3)));
+    }
 
     #[test]
     fn linger_uses_the_last_round_color_after_messages_and_the_report_close() {

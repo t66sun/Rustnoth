@@ -46,6 +46,7 @@ mod fog_edges;
 mod reach;
 mod hover;
 mod footsteps;
+mod plan_arrows;
 
 const BACKGROUND: Color = Color::from_rgba(19, 22, 18, 255);
 const PANEL: Color = Color::from_rgba(34, 39, 31, 255);
@@ -171,6 +172,7 @@ pub struct BoardArt {
     unit_order: UnitDrawOrder,
     hover: hover::Art,
     footsteps: footsteps::Art,
+    plan_arrows: plan_arrows::Art,
     poisoned: Option<Texture2D>,
     slowed: Option<Texture2D>,
     petrified: Option<Texture2D>,
@@ -272,6 +274,7 @@ impl BoardArt {
             unit_status: unit_status::StatusArt::load(wesnoth_root, palette_bytes.as_deref()),
             unit_order: UnitDrawOrder::default(),
             footsteps: footsteps::Art::load(wesnoth_root),
+            plan_arrows: plan_arrows::Art::new(wesnoth_root),
             hover: hover::Art::load(wesnoth_root, palette_bytes.as_deref()),
             poisoned: load_texture(&wesnoth_root.join("images/misc/poisoned.png"), None),
             slowed: load_texture(&wesnoth_root.join("images/misc/slowed.png"), None),
@@ -377,6 +380,8 @@ impl BoardArt {
                 });
         }
     }
+
+    pub fn clear_unit_report(&mut self) { self.frame.clear_unit_report(); }
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -439,6 +444,19 @@ fn get_texture(cache: &mut HashMap<PathBuf, Option<Texture2D>>, path: PathBuf) -
         .entry(path)
         .or_insert_with_key(|path| load_texture(path, None))
         .clone()
+}
+
+fn greyscale(pixel: &[u8]) -> u8 {
+    ((77 * u32::from(pixel[0]) + 150 * u32::from(pixel[1]) + 29 * u32::from(pixel[2])) / 256) as u8
+}
+
+pub(super) fn load_greyscale(path: &Path) -> Option<Texture2D> {
+    let mut image = crate::artwork::image(&fs::read(path).ok()?).ok()?;
+    for pixel in image.bytes.chunks_exact_mut(4) {
+        let shade = greyscale(pixel);
+        pixel[..3].fill(shade);
+    }
+    Some(Texture2D::from_image(&image))
 }
 
 pub(super) fn load_texture(path: &Path, palette: Option<(&TeamColors, usize)>) -> Option<Texture2D> {
@@ -638,6 +656,10 @@ impl BoardArt {
         side_color(self.team_colors.as_ref(), side)
     }
 
+    pub(super) fn label_category_color(&self, side: usize) -> [u8; 3] {
+        self.team_colors.as_ref().and_then(|colors| colors.primary_color(side)).unwrap_or([215; 3])
+    }
+
     pub(crate) fn draw_map_label(&self, layout: &BoardLayout, hex: Hex, label: &str, highlight: bool, visible_in_fog: bool) {
         if self.cover.cells.iter().any(|(at, cover)| *at == hex && (*cover == Cover::Shroud || !visible_in_fog)) { return; }
         let view = board_viewport();
@@ -764,7 +786,17 @@ fn draw_board(view: &Observation, layout: &BoardLayout, art: &mut BoardArt, move
             });
         }
     }
-    if let Some(route) = movement.route { art.footsteps.draw_steps(layout, route, viewport); }
+    let plans = &movement.session.whiteboard;
+    for plan in plans.moves() {
+        art.plan_arrows.draw(&plan.route, layout, viewport, view.side, art.team_colors.as_ref(), false);
+    }
+    if let Some(route) = movement.route {
+        if plans.active {
+            art.plan_arrows.draw(route, layout, viewport, view.side, art.team_colors.as_ref(), true);
+        } else {
+            art.footsteps.draw_steps(layout, route, viewport);
+        }
+    }
     let hover_art = hovered.map(|hex| art.hover.at(view, hex));
     if let Some(focus) = &hover_art { focus.draw(layout, false); }
     let walking = art.walk.pose(now);
@@ -850,6 +882,15 @@ fn draw_board(view: &Observation, layout: &BoardLayout, art: &mut BoardArt, move
     }
     foreground.for_each(draw_foreground);
     art.lighting.flat([0; 3]);
+    for plan in plans.moves() {
+        let Some(unit) = view.units.iter().find(|u| u.position == plan.from && u.side == view.side) else { continue };
+        let Some(sprite) = art.units.get(&unit.type_id).and_then(|s| s.get(&unit.side)).and_then(Option::as_ref) else { continue };
+        let center = raised(&unit.type_id, plan.to, plan.to, 0.) + Vec2::splat(size * 0.5);
+        if let Some(rect) = sprite_rect(center, sprite.size(), size, Some(viewport)) {
+            let dir = plan.route.steps.iter().rev().nth(1).and_then(|(at,_)| at.direction_to(plan.to));
+            sprite.draw(rect, Color::new(1.,1.,1.,0.5), dir.is_some_and(standing::west));
+        }
+    }
     if let Some(index) = moving.and_then(|at| view.units.iter().position(|unit| unit.position == at)) {
         draw_unit(&view.units[index], art.unit_order.origins[index]);
     }

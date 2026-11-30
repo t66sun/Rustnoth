@@ -22,7 +22,7 @@ impl FixedMatch<'_> {
         self.step_with_choices(Action::Move { from, to }, None, None, None, Some(Trace::Observer(viewer, walk)))
     }
 
-    pub(super) fn walk(&mut self, side: usize, from: Hex, to: Hex, trace: Option<Trace<'_>>) -> Result<(), MatchError> {
+    pub(super) fn walk(&mut self, side: usize, from: Hex, to: Hex, trace: Option<Trace<'_>>) -> Result<bool, MatchError> {
         let route = self.planned_route(side, from, to)?;
         let (mut position, mut moves_left) = route[0];
         let mut landed_index = 0;
@@ -33,8 +33,11 @@ impl FixedMatch<'_> {
         let moving_side = &sides[side - 1];
         let mover = board.unit_at(from).expect("validated route origin");
         let mover_serial = mover.serial;
-        let mut view = (moving_side.fog || moving_side.shroud).then(|| self.effective_vision(side));
+        let uses_vision = moving_side.fog || moving_side.shroud;
+        let delayed = uses_vision && !moving_side.auto_shroud;
+        let mut view = (uses_vision && !delayed).then(|| self.effective_vision(side));
         let mut sighted = false;
+        let mut revealed_terrain = false;
 
         // Native movement checks the plotted path for hidden units before moving the scout.
         // An allied occupant can be traversed but cannot become the scout's final location.
@@ -64,6 +67,7 @@ impl FixedMatch<'_> {
             }));
             if let Some(view) = &mut view {
                 let sight = self.unit_sight(from, next, mover);
+                revealed_terrain |= sight.iter().any(|&at| view.visibility(at) != HexVisibility::Visible);
                 sighted |= sight.iter().any(|&hex| {
                     view.at(hex) != Some(HexVisibility::Visible)
                         && board.unit_at(hex).is_some_and(|unit| unit.side != side)
@@ -85,6 +89,16 @@ impl FixedMatch<'_> {
         }
 
         let travelled = &route[..=landed_index];
+        if delayed {
+            for &(hex, _) in travelled {
+                let sight = self.unit_sight(from, hex, mover);
+                self.deferred_sight.extend(sight);
+            }
+            // A blocked or ambushed move commits the route and uncovers the blocker.
+            if !discovered.is_empty() {
+                self.vision[side - 1].add_sight(std::mem::take(&mut self.deferred_sight));
+            }
+        }
         let visible_edges = if let Some(Trace::Observer(viewer, _)) = &trace {
             let vision = self.effective_vision(*viewer);
             let visible = |hex| {
@@ -99,12 +113,13 @@ impl FixedMatch<'_> {
                 .filter(|&(a,b)| visible(a) && visible(b)).collect()
         } else { Vec::new() };
         let board = &mut self.scenario.board;
+        let reversible = position == to && !revealed_terrain && !sighted && discovered.is_empty();
         board.finish_walk(from, position, moves_left, facing);
         for hex in discovered {
             board.uncover_unit(hex);
         }
         let captured = self.capture_village(side, position)?;
-        if self.scenario.board.unit_at(position).is_none_or(|unit| unit.serial != mover_serial) { return Ok(()); }
+        if self.scenario.board.unit_at(position).is_none_or(|unit| unit.serial != mover_serial) { return Ok(false); }
         if captured {
             self.scenario.board.stop_movement(position);
         }
@@ -123,7 +138,7 @@ impl FixedMatch<'_> {
                 _ => {}
             }
         }
-        Ok(())
+        Ok(reversible)
     }
 }
 
@@ -218,6 +233,7 @@ Xv,Xv,Xv,Xv,Xv,Xv,Xv,Xv,Xv,Xv"
         let mut skipped = bundle.start(1, |_| unreachable!()).unwrap();
         let mut movement = None;
         shown.move_for_viewer(START, GOAL, 2, &mut movement).unwrap();
+        assert!(!shown.last_move_reversible(), "an ambush commits the movement");
         skipped.step(Action::Move { from: START, to: GOAL }).unwrap();
         let movement = movement.unwrap();
         let mid1 = Hex { x: 1, y: 0 };
@@ -354,6 +370,7 @@ Xv,Xv,Xv,Xv,Xv,Xv,Xv,Xv,Xv,Xv"
         for (from, to, bonus) in [(START, through, 0), (through, STOP, 9), (STOP, away, 9), (away, STOP, 11)] {
             game.step(Action::Move { from, to }).unwrap();
             assert_eq!(game.gold[0], initial + bonus);
+            assert_eq!(game.last_move_reversible(), to != STOP);
         }
     }
 

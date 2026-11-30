@@ -23,6 +23,7 @@ pub(super) struct Restore {
     pub replay_roster: Option<engine_lite::fixed_match::carryover::CampaignCarryover>,
     pub map: Option<String>,
     pub events: Vec<Event>,
+    pub redo: Vec<Event>,
     pub tutorial_hints: Option<crate::tutorial::SavedHints>,
     pub camera: Option<[f32; 3]>,
     pub selected: Option<Hex>,
@@ -97,11 +98,18 @@ pub(super) fn save(
     selected: Option<Hex>,
     campaign: Option<CampaignSave<'_>>,
 ) -> io::Result<()> {
-    write_slot(base, name, data, players, map, events, camera, selected, campaign, None).map(drop)
+    save_with_redo(base, name, data, players, map, events, &[], camera, selected, campaign)
+}
+
+pub(super) fn save_with_redo(
+    base: &Path, name: &str, data: &BoardData, players: Players, map: Option<&str>,
+    events: &[Event], redo: &[Event], camera: Option<[f32; 3]>, selected: Option<Hex>, campaign: Option<CampaignSave<'_>>,
+) -> io::Result<()> {
+    write_slot(base, name, data, players, map, events, redo, camera, selected, campaign, None).map(drop)
 }
 
 pub(crate) fn write_slot(
-    base: &Path, name: &str, data: &BoardData, players: Players, map: Option<&str>, events: &[Event],
+    base: &Path, name: &str, data: &BoardData, players: Players, map: Option<&str>, events: &[Event], redo: &[Event],
     camera: Option<[f32; 3]>, selected: Option<Hex>, campaign: Option<CampaignSave<'_>>, turn: Option<i32>,
 ) -> io::Result<Slot> {
     let mut record = Node::default();
@@ -135,6 +143,7 @@ pub(crate) fn write_slot(
     record
         .children
         .extend(events.iter().map(|event| ("step".into(), event.encode())));
+    record.children.extend(redo.iter().map(|event| ("redo".into(), event.encode())));
     fs::create_dir_all(base)?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -195,10 +204,15 @@ pub(super) fn load(slot: &Slot, root: &Path) -> Result<(BoardData, Players), Box
         _ => return Err(invalid("Unknown control mode in saved game").into()),
     };
     let mut events = Vec::new();
+    let mut redo = Vec::new();
     let mut tutorial = None;
     for (tag, step) in &record.children {
         match tag.as_str() {
             "step" => events.push(Event::decode(step)?),
+            "redo" => match Event::decode(step)? {
+                movement @ Event::Player(engine_lite::fixed_match::Action::Move { .. }, None, _) => redo.push(movement),
+                _ => return Err(invalid("Expected a move on the redo stack").into()),
+            },
             "battle_training" if tutorial.is_none() && record.attribute("kind") == Some("campaign") =>
                 tutorial = Some(crate::tutorial::Lesson::from_checkpoint(step)?),
             _ => return Err(invalid("Unexpected saved game entry").into()),
@@ -255,6 +269,7 @@ pub(super) fn load(slot: &Slot, root: &Path) -> Result<(BoardData, Players), Box
     data.lesson = lesson;
     data.restore = Some(Restore {
         turn_replay: None,
+        redo,
         tutorial_hints,
         watch_replay: false,
         replay_roster: match fs::read(dir.join("starting-roster.cfg")) {
@@ -314,6 +329,52 @@ mod tests {
     use rustnoth_gui::session::Session;
 
     #[test]
+    fn movement_undo_restores_the_village_and_survives_a_checkpoint_with_two_redos() {
+        let temp = std::env::temp_dir().join(format!("rustnoth-move-undo-{}", std::process::id()));
+        fs::create_dir_all(temp.join("data/core/images")).unwrap();
+        let core = b"[terrain_type]\nid=flat\nstring=Gg\n[/terrain_type]\n\
+            [terrain_type]\nid=village\nstring=^Vh\naliasof=_bas\ngives_income=yes\n[/terrain_type]\n\
+            [units]\n[unit_type]\nid=Guard\nhitpoints=30\nmovement=6\n[movement_costs]\nflat=1\n[/movement_costs]\n[/unit_type]\n[/units]";
+        let source = b"[scenario]\nmap_data=\"Xv,Xv,Xv,Xv,Xv,Xv,Xv\nXv,1 Gg,Gg,Gg^Vh,Gg,2 Gg,Xv\nXv,Xv,Xv,Xv,Xv,Xv,Xv\"\n\
+            [side]\ntype=Guard\n[/side]\n[side]\ntype=Guard\n[/side]\n[/scenario]";
+        let board = BoardData::from_source(source, core, temp.clone(), temp.clone(), 9).unwrap();
+        let start = || Ok(Session::new(board.scenario.start(9, |_| unreachable!())?));
+        let mut game = start().unwrap();
+        let at = |x| Hex { x, y: 0 };
+        let step = |x,y| Action::Move { from: at(x), to: at(y) };
+        let owner = |s: &Session<'_>| s.observation().unwrap().tiles.iter()
+            .find(|tile| tile.position == at(2)).unwrap().village_owner;
+        game.apply(step(0,1)).unwrap();
+        game.apply(step(1,2)).unwrap();
+        assert_eq!(owner(&game), Some(1));
+        let recorded = game.history().to_vec();
+        assert_eq!(game.undo_move(start).unwrap(), Some(at(1)));
+        assert_eq!(owner(&game), None);
+        assert_eq!(game.undo_move(start).unwrap(), Some(at(0)));
+        assert_eq!(game.observation(), start().unwrap().observation());
+        assert!(game.history().is_empty());
+        save_with_redo(&temp, "rewound", &board, Players::HotSeat, None, game.history(),
+            game.redo_moves(), None, None, None).unwrap();
+        let (mut reopened, players) = load(&slots(&temp).unwrap()[0], &temp).unwrap();
+        let checkpoint = reopened.restore.take().unwrap();
+        let mut resumed = Session::with_players(reopened.scenario.start(9, |_| unreachable!()).unwrap(), players);
+        for event in checkpoint.events { event.apply(&mut resumed).unwrap(); }
+        resumed.restore_redo(checkpoint.redo);
+        assert_eq!(resumed.redo_move().unwrap(), Some(at(1)));
+        assert_eq!(resumed.redo_move().unwrap(), Some(at(2)));
+        assert_eq!(resumed.history(), recorded);
+        assert_eq!(owner(&resumed), Some(1));
+        assert!(resumed.redo_moves().is_empty());
+
+        game.redo_move().unwrap();
+        game.apply(step(1,0)).unwrap();
+        assert!(game.redo_moves().is_empty());
+        game.apply(Action::EndTurn).unwrap();
+        assert!(!game.can_undo_move());
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
     fn saving_an_unfinished_skirmish_as_replay_reopens_at_its_first_command() {
         let temp = std::env::temp_dir().join(format!("rustnoth-manual-replay-{}", std::process::id()));
         fs::create_dir_all(temp.join("data/core/images")).unwrap();
@@ -327,6 +388,93 @@ mod tests {
         assert_eq!(players, Players::HotSeat);
         assert!(matches!(&opening.events[..], [Event::Player(Action::EndTurn, None, None)]));
         fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn rename_unit_keeps_its_identity_and_literal_name_on_reload_and_campaign_transfer() {
+        use engine_lite::fixed_match::carryover::CampaignCarryover;
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("rustnoth-rename-{stamp}"));
+        fs::create_dir_all(root.join("data/core/images")).unwrap();
+        let source = br#"[scenario]
+id=west
+map_data="Xv,Xv,Xv,Xv,Xv,Xv
+Xv,1 Gg,Gg,Gg,2 Gg,Xv
+Xv,Xv,Xv,Xv,Xv,Xv"
+[side]
+id=hero
+name=Hero
+controller=human
+type=Guard
+[unit]
+id=guide
+name=Guide
+unrenamable=yes
+type=Guard
+x,y=2,1
+[/unit]
+[/side]
+[side]
+id=foe
+type=Guard
+[/side]
+[event]
+name=side 1 turn end
+[endlevel]
+result=victory
+next_scenario=east
+[/endlevel]
+[/event]
+[/scenario]"#;
+        let core = b"[units]\n[unit_type]\nid=Guard\nhitpoints=20\n[/unit_type]\n[/units]";
+        let board = BoardData::from_source(source, core, root.clone(), root.clone(), 125).unwrap();
+        let mut live = Session::new(board.scenario.start(board.seed, |_| unreachable!()).unwrap());
+        let hero = Hex { x: 0, y: 0 };
+        let locked = Hex { x: 1, y: 0 };
+        let empty = Hex { x: 2, y: 0 };
+        let foe = Hex { x: 3, y: 0 };
+        assert_eq!(live.renamable_name(hero), Some("Hero"));
+        for target in [locked, empty, foe] {
+            assert_eq!(live.renamable_name(target), None);
+            assert!(!live.rename_unit(target, "Forbidden"));
+        }
+        assert!(live.history().is_empty());
+        let renamed = "翡翠 \"$2\"";
+        assert!(live.rename_unit(hero, ""));
+        assert_eq!(live.renamable_name(hero), Some(""));
+        assert!(live.rename_unit(hero, renamed));
+        let saves = root.join("saves");
+        save(&saves, "before end turn", &board, Players::HotSeat, None,
+            live.history(), None, None, None).unwrap();
+        let archives = root.join("replays");
+        save_replay(&archives, "names", &board, Players::HotSeat, None, live.history(), None).unwrap();
+        drop(live);
+        drop(board);
+        let (archive, players) = load(&slots(&archives).unwrap()[0], &root).unwrap();
+        let mut playback = Session::with_players(archive.scenario.start(archive.seed, |_| unreachable!()).unwrap(), players);
+        let record = archive.restore.as_ref().unwrap();
+        assert!(record.is_replay());
+        assert_eq!(playback.renamable_name(hero), Some("Hero"));
+        for event in &record.events { event.apply(&mut playback).unwrap(); }
+        assert_eq!(playback.renamable_name(hero), Some(renamed));
+        let (loaded, players) = load(&slots(&saves).unwrap()[0], &root).unwrap();
+        let mut resumed = Session::with_players(loaded.scenario.start(loaded.seed, |_| unreachable!()).unwrap(), players);
+        for event in &loaded.restore.as_ref().unwrap().events {
+            event.apply(&mut resumed).unwrap();
+        }
+        assert_eq!(resumed.history(), [Event::Rename(hero, "".into()), Event::Rename(hero, renamed.into())]);
+        let report = resumed.unit_report(hero, hero).unwrap();
+        assert_eq!(report.id.as_deref(), Some("hero"));
+        assert_eq!(report.name.as_deref(), Some(renamed));
+        resumed.apply(Action::EndTurn).unwrap();
+        let mut campaign = CampaignCarryover::default();
+        resumed.store_campaign_survivors(&mut campaign);
+        let roster = CampaignCarryover::from_replay_roster(&campaign.replay_roster()).unwrap().replay_roster();
+        let army = &roster.children.iter().find(|(tag, n)| tag == "side" && n.attribute("save_id") == Some("hero")).unwrap().1;
+        let veteran = |id| &army.children.iter().find(|(_, n)| n.attribute("id") == Some(id)).unwrap().1;
+        assert_eq!(veteran("hero").attribute("name"), Some(renamed));
+        assert_eq!(veteran("guide").attribute("unrenamable"), Some("yes"));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

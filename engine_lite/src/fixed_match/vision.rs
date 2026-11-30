@@ -7,6 +7,13 @@ use crate::{
 use std::collections::BTreeSet;
 
 impl FixedMatch<'_> {
+    pub fn export_map(&self, view: &crate::observation::Observation) -> String {
+        let terrain: std::collections::HashMap<_, _> = view.tiles.iter()
+            .map(|tile| (tile.position, tile.terrain.as_str())).collect();
+        let border = self.known_border(view.side);
+        self.scenario.board.map().write_known(|at| terrain.get(&at).copied().or_else(|| border.get(&at).map(|p| p.0)))
+    }
+
     /// Terrain on non-playable border hexes for the local display. Omit
     /// unexplored cells, just as observation_for omits unexplored map tiles.
     pub fn known_border(&self, side: usize) -> crate::map::KnownBorder<'_> {
@@ -72,6 +79,33 @@ impl FixedMatch<'_> {
         self.vision[side - 1].with_allied_vision(&sides[side - 1], sides.iter().zip(&self.vision))
     }
 
+    /// The active side's menu setting, available on boards using fog or shroud.
+    pub fn shroud_updates_delayed(&self) -> Option<bool> {
+        let super::MatchState::Playing(turn) = self.state else { return None };
+        let settings = &self.scenario.sides[turn.side - 1];
+        (settings.fog || settings.shroud).then_some(!settings.auto_shroud)
+    }
+
+    pub fn toggle_shroud_updates(&mut self) -> bool {
+        let Some(delayed) = self.shroud_updates_delayed() else { return false };
+        let super::MatchState::Playing(turn) = self.state else { return false };
+        if delayed { self.commit_deferred_sight(turn.side); }
+        self.scenario.sides[turn.side - 1].auto_shroud = delayed;
+        true
+    }
+
+    pub fn update_shroud_now(&mut self) -> bool {
+        let super::MatchState::Playing(turn) = self.state else { return false };
+        if self.shroud_updates_delayed() != Some(true) { return false; }
+        self.commit_deferred_sight(turn.side);
+        true
+    }
+
+    pub(super) fn commit_deferred_sight(&mut self, side: usize) {
+        self.last_move_reversible = false;
+        self.vision[side - 1].add_sight(std::mem::take(&mut self.deferred_sight));
+    }
+
     pub(super) fn refog(&mut self, side: usize) {
         self.update_side_sight(side, true);
     }
@@ -98,7 +132,11 @@ impl FixedMatch<'_> {
             if side.fog || side.shroud {
                 let seen: BTreeSet<_> = route.into_iter()
                     .flat_map(|hex| self.unit_sight(position, hex, unit)).collect();
-                self.vision[unit.side - 1].add_sight(seen);
+                if side.auto_shroud {
+                    self.vision[unit.side - 1].add_sight(seen);
+                } else {
+                    self.deferred_sight.extend(seen);
+                }
             }
         }
     }
@@ -153,6 +191,11 @@ Gs^Fds,Gs^Fds,Hh,Hh,Hh,Ww,Ww,Ww"
         assert!(game.known_border(3).is_empty());
         assert_eq!(FULL_VISION_BUILDS.get(), full_builds);
         let view = game.observation_for(1).unwrap();
+        let saved = crate::map::ScenarioMap::parse(&game.export_map(&view)).unwrap();
+        assert_eq!(saved.special_location("1"), Some(Hex { x: 0, y: 0 }));
+        assert_eq!(saved.special_location("2"), None);
+        assert_eq!(saved.terrain_at(north), Some("Gs^Fds"));
+        assert_eq!(saved.terrain_at(unseen), Some("_s"));
         assert!(view.tiles.iter().all(|tile| !first.contains_key(&tile.position)
             && tile.position.x >= 0 && tile.position.y >= 0
             && tile.position.x < view.width && tile.position.y < view.height));

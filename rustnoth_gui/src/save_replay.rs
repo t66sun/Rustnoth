@@ -10,10 +10,13 @@ use std::io;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
+    Rename(Hex, String),
     Player(Action, Option<String>, Option<u32>),
     Computer(Option<u32>),
     Dismiss,
     ObjectivesSeen,
+    ToggleShroudUpdates,
+    UpdateShroudNow,
     TutorialUndoPrint(Value),
 }
 
@@ -34,12 +37,15 @@ pub fn invalid(reason: &str) -> io::Error {
 impl Event {
     pub fn apply(&self, session: &mut Session<'_>) -> Result<(), Box<dyn std::error::Error>> {
         match self {
+            Self::Rename(position, name) if session.rename_unit(*position, name) => {}
             Self::Player(action, choice, seed) => {
                 session.apply_with_seed(action.clone(), choice.as_deref(), None, *seed)?;
             }
             Self::Computer(seed) if session.play_computer_with_seed(*seed)? => {}
             Self::Dismiss if session.dialogue().is_some() => session.dismiss_dialogue(),
             Self::ObjectivesSeen if session.acknowledge_objectives() => {}
+            Self::ToggleShroudUpdates if session.toggle_shroud_updates() => {}
+            Self::UpdateShroudNow if session.update_shroud_now() => {}
             Self::TutorialUndoPrint(text) => session.restore_tutorial_print(text),
             _ => return Err(invalid("Saved command does not match the current turn").into()),
         }
@@ -56,9 +62,16 @@ impl Event {
             set(n, y, p.y)
         };
         let kind = match self {
+            Self::Rename(position, name) => {
+                at(&mut node, "x", "y", *position);
+                set(&mut node, "name", name);
+                "rename"
+            }
             Self::Computer(_) => "computer",
             Self::Dismiss => "dismiss_dialogue",
             Self::ObjectivesSeen => "objectives_seen",
+            Self::ToggleShroudUpdates => "toggle_shroud_updates",
+            Self::UpdateShroudNow => "update_shroud",
             Self::TutorialUndoPrint(text) => {
                 node.attributes.insert("text".into(), text.clone());
                 "tutorial_undo_print"
@@ -126,9 +139,12 @@ impl Event {
         }
         .map(|s| s.parse::<u32>()).transpose().map_err(|_| invalid("Invalid saved command seed"))?;
         let action = match kind {
+            "rename" => return Ok(Self::Rename(hex("x", "y")?, field("name")?.to_owned())),
             "computer" => return Ok(Self::Computer(seed)),
             "dismiss_dialogue" => return Ok(Self::Dismiss),
             "objectives_seen" => return Ok(Self::ObjectivesSeen),
+            "toggle_shroud_updates" => return Ok(Self::ToggleShroudUpdates),
+            "update_shroud" => return Ok(Self::UpdateShroudNow),
             "tutorial_undo_print" => return node.attributes.get("text").cloned().map(Self::TutorialUndoPrint)
                 .ok_or_else(|| invalid("Missing tutorial undo prompt")),
             "end_turn" => Action::EndTurn,

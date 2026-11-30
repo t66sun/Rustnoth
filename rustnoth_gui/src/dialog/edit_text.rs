@@ -1,31 +1,23 @@
-use crate::{dialog, map_menus::Command, render, title_screen::{self, button_canvas::{self, State}, locale::Locale}};
+use crate::{dialog, render, title_screen::{self, button_canvas::{self, State}, locale::Locale}};
 use macroquad::prelude::*;
 use std::path::Path;
 
-pub(crate) fn shortcut(commands: &[Command]) -> Option<(Command, bool)> {
-    use KeyCode::*;
-    let ctrl = is_key_down(LeftControl) || is_key_down(RightControl);
-    let cmd = is_key_down(LeftSuper) || is_key_down(RightSuper);
-    let alt = is_key_down(LeftAlt) || is_key_down(RightAlt);
-    let system = if cfg!(target_os = "macos") { cmd && !ctrl } else { ctrl && !cmd };
-    if is_key_down(LeftShift) || is_key_down(RightShift) { return None; }
-    if system && !alt && is_key_pressed(C) && commands.contains(&Command::ClearLabels) {
-        return Some((Command::ClearLabels, false));
-    }
-    if is_key_pressed(L) && (alt && !ctrl && !cmd || system && !alt) {
-        return commands.iter().find(|c| matches!(c, Command::SetLabel(_))).map(|c| (*c, system));
-    }
-    None
+pub(crate) async fn unit_name(root: &Path, locale: &Locale, font: Option<&Font>, initial: &str) -> Option<String> {
+    edit(root, locale, font, initial, None).await
 }
 
-pub(crate) async fn edit(root: &Path, locale: &Locale, font: Option<&Font>, initial: &str,
+pub(crate) async fn map_label(root: &Path, locale: &Locale, font: Option<&Font>, initial: &str,
     mut team_only: bool) -> Option<(String, bool)> {
+    let text = edit(root, locale, font, initial, Some(&mut team_only)).await?;
+    Some((text, team_only))
+}
+
+async fn edit(root: &Path, locale: &Locale, font: Option<&Font>, initial: &str,
+    mut team_only: Option<&mut bool>) -> Option<String> {
     let background = dialog::Backdrop::capture(FilterMode::Nearest);
     let panel_texture = render::load_texture(&root.join("images/dialogs/opaque-background.png"), None);
     let buttons = ["", "-active", "-pressed"].map(|suffix|
         render::load_texture(&root.join(format!("images/buttons/button_normal/background{suffix}.png")), None));
-    let checks = ["checkbox", "checkbox-active", "checkbox-pressed", "checkbox-active-pressed"]
-        .map(|name| render::load_texture(&root.join(format!("images/buttons/{name}.png")), None));
     let mut value = initial.to_owned();
     let mut cursor = value.len();
     let mut select_all = false;
@@ -42,12 +34,23 @@ pub(crate) async fn edit(root: &Path, locale: &Locale, font: Option<&Font>, init
         measure_text(text, font, 17, 1.).width
     };
     let gold = [186, 172, 125];
-    let title = caption(locale.ui("Place Label"), 22, gold);
-    let field_name = caption(locale.ui("Label:"), 17, [215; 3]);
-    let team_name = caption(locale.ui("Team only"), 15, gold);
+    let (title, field) = if team_only.is_some() {
+        (locale.ui("Place Label"), locale.ui("Label:"))
+    } else {
+        (locale.game("Rename Unit"), locale.game("Name:"))
+    };
+    let title = caption(title, 22, gold);
+    let field_name = caption(field, 17, [215; 3]);
+    let checkbox = team_only.is_some().then(|| {
+        let textures = ["checkbox", "checkbox-active", "checkbox-pressed", "checkbox-active-pressed"]
+            .map(|name| render::load_texture(&root.join(format!("images/buttons/{name}.png")), None));
+        (textures, caption(locale.ui("Team only"), 15, gold))
+    });
     let titles = ["OK", "Cancel"].map(|s| caption(locale.ui(s), 16, gold));
     let mut field_text: Option<(String, render::Label)> = None;
-    let panel_size = vec2(292. + field_name.size.x, 164.);
+    let panel_size = vec2(292. + field_name.size.x, if checkbox.is_some() { 164. } else { 134. });
+    let ok_focus = 1 + usize::from(checkbox.is_some());
+    let focus_count = ok_focus + 2;
     let mut first = 0;
     next_frame().await;
     while get_char_pressed().is_some() {}
@@ -73,7 +76,7 @@ pub(crate) async fn edit(root: &Path, locale: &Locale, font: Option<&Font>, init
         let cancel = Rect::new(ok.right() + 10., ok.y, ok.w, ok.h);
         if is_key_pressed(KeyCode::Tab) {
             let reverse = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
-            focus = (focus + if reverse { 3 } else { 1 }) % 4;
+            focus = (focus + if reverse { focus_count - 1 } else { 1 }) % focus_count;
         }
         let click = is_mouse_button_pressed(MouseButton::Left);
         if click && field.contains(pointer) {
@@ -87,9 +90,10 @@ pub(crate) async fn edit(root: &Path, locale: &Locale, font: Option<&Font>, init
                 cursor = next;
             }
         }
-        if click && check.contains(pointer) || focus == 1 && is_key_pressed(KeyCode::Space) {
+        if let Some(team) = team_only.as_deref_mut()
+            && (click && check.contains(pointer) || focus == 1 && is_key_pressed(KeyCode::Space)) {
             focus = 1;
-            team_only = !team_only;
+            *team = !*team;
         }
         if focus == 0 {
             let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl)
@@ -148,25 +152,27 @@ pub(crate) async fn edit(root: &Path, locale: &Locale, font: Option<&Font>, init
             draw_rectangle(field.x + 5. + field_width(&value[first..cursor]),
                 field.y + 5., 1., field.h - 10., WHITE);
         }
-        if let Some(tex) = &checks[2 * usize::from(team_only) + usize::from(check.contains(pointer) || focus == 1)] {
-            draw_texture(tex, check.x, check.center().y - tex.height()/2., WHITE);
+        if let Some((checks, team_name)) = &checkbox && let Some(team) = team_only.as_deref() {
+            if let Some(tex) = &checks[2 * usize::from(*team) + usize::from(check.contains(pointer) || focus == 1)] {
+                draw_texture(tex, check.x, check.center().y - tex.height()/2., WHITE);
+            }
+            team_name.draw(vec2(check.x + 25., check.center().y - team_name.size.y/2.), 0., team_name.size.y, font);
         }
-        team_name.draw(vec2(check.x + 25., check.center().y - team_name.size.y/2.), 0., team_name.size.y, font);
         let hovered = [ok, cancel].iter().position(|r| r.contains(pointer));
         if click { pressed = hovered; }
         for (i, r) in [ok, cancel].into_iter().enumerate() {
             let state = if hovered == Some(i) && pressed == Some(i) { State::Pressed }
-                else if hovered == Some(i) || focus == i + 2 { State::Focused } else { State::Enabled };
+                else if hovered == Some(i) || focus == i + ok_focus { State::Focused } else { State::Enabled };
             if let Some(tex) = &buttons[state as usize] { button_canvas::draw(r, tex, state); }
             let label = &titles[i];
             label.draw((r.center() - label.size/2.).floor(), 0., label.size.y, font);
         }
         let clicked = if is_mouse_button_released(MouseButton::Left) { pressed.take().filter(|p| Some(*p) == hovered) } else { None };
         let enter = is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter);
-        let activate = enter || focus >= 2 && is_key_pressed(KeyCode::Space);
+        let activate = enter || focus >= ok_focus && is_key_pressed(KeyCode::Space);
         set_default_camera();
-        if clicked == Some(1) || is_key_pressed(KeyCode::Escape) || activate && focus == 3 { return None; }
-        if clicked == Some(0) || activate { return Some((value, team_only)); }
+        if clicked == Some(1) || is_key_pressed(KeyCode::Escape) || activate && focus == ok_focus + 1 { return None; }
+        if clicked == Some(0) || activate { return Some(value); }
         next_frame().await;
     }
 }

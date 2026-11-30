@@ -122,7 +122,7 @@ mod tests {
         let mut session=Session::with_players(board.scenario.start(27, |_| unreachable!()).unwrap(), Players::HotSeat);
         for round in 1..=9 {
             assert_eq!(playing_turn(&session).unwrap(),Turn { round, side: 1 });
-            let slot=saved_game::write_slot(&base,"Turn",&board,Players::HotSeat,None,session.history(),None,None,None,Some(round)).unwrap();
+            let slot=saved_game::write_slot(&base,"Turn",&board,Players::HotSeat,None,session.history(),session.redo_moves(),None,None,None,Some(round)).unwrap();
             live.record(round,slot).unwrap();
             session.apply(Action::EndTurn).unwrap();
             session.apply(Action::EndTurn).unwrap();
@@ -152,7 +152,7 @@ mod tests {
         reopened.limit = 2;
         for turn in [0, 10] {
             let slot = saved_game::write_slot(&base, "Checkpoint", &board, Players::HotSeat, None,
-                events, None, None, None, Some(turn)).unwrap();
+                events, &[], None, None, None, Some(turn)).unwrap();
             reopened.record(turn, slot).unwrap();
         }
         reopened.refresh(&base).unwrap();
