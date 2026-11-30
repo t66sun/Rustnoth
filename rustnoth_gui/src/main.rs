@@ -420,12 +420,13 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         let described = session.observation().and_then(|view| {
             map_menus::described_unit(hovered, selection.unit(), |at| view.units.iter().any(|u| u.position == at))
         });
-        if let Some(at) = described.filter(|_| menu.is_none()) {
-            if data.lesson.is_some() && let Some(target) = hovered
-                && session.legal_actions().iter().any(|a| matches!(a, Action::Recruit { to, .. } if *to == target)) {
-                commands.push(map_menus::Command::RecruitAt(target));
+        if menu.is_none() {
+            if let Some(target) = hovered {
+                map_menus::castle_commands(&mut commands, target, session.legal_actions());
             }
-            commands.push(map_menus::Command::Describe(at));
+            if let Some(at) = described {
+                commands.push(map_menus::Command::Describe(at));
+            }
         }
         let auto_objectives = !walking && session.has_objective_notice();
         let top = if walking || dialogue_open || auto_objectives { map_menus::Response {handled:false,command:None} } else { top_menu.input(&commands) };
@@ -504,9 +505,9 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                     menu = None;
                 }
             }
-            Some(cmd @ (map_menus::Command::Recruit | map_menus::Command::RecruitAt(_) | map_menus::Command::Recall)) => {
+            Some(cmd @ (map_menus::Command::Recruit | map_menus::Command::RecruitAt(_) | map_menus::Command::Recall | map_menus::Command::RecallAt(_))) => {
                 let target = match cmd {
-                    map_menus::Command::RecruitAt(hex) => Some(hex),
+                    map_menus::Command::RecruitAt(hex) | map_menus::Command::RecallAt(hex) => Some(hex),
                     _ => map_menus::destination(cmd, session.legal_actions(), selection.unit()),
                 };
                 if let Some(view) = session.observation()
@@ -514,7 +515,8 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                     selection.clear();
                     let mut options = options_at(&selection,hex,view,session.legal_actions(),&data.assets,|id| session.recall_info(id));
                     options.retain(|option| matches!((cmd,&option.action),
-                        (map_menus::Command::Recruit | map_menus::Command::RecruitAt(_),Action::Recruit{..}) | (map_menus::Command::Recall,Action::Recall{..})));
+                        (map_menus::Command::Recruit | map_menus::Command::RecruitAt(_),Action::Recruit{..}) |
+                        (map_menus::Command::Recall | map_menus::Command::RecallAt(_),Action::Recall{..})));
                     menu = menu::Menu::new(hex, options, |_|Vec::new());
                 }
             }
