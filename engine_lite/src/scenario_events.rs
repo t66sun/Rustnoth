@@ -707,6 +707,7 @@ pub(crate) struct ScenarioEvents {
     objective_definitions: BTreeMap<usize, objectives::Definition>,
     handlers: Vec<Arc<Handler>>,
     pub(crate) active_side: usize,
+    pub(crate) handlers_run: u64,
     variables: Scalars,
     pub(crate) items: MapItems,
     pub(crate) new_round_at_start: bool,
@@ -744,6 +745,7 @@ impl ScenarioEvents {
             wounded: None,
             objective_definitions: BTreeMap::new(),
             active_side: 1,
+            handlers_run: 0,
             variables: variables::initial(scenario),
             items: MapItems::default(),
             new_round_at_start: !matches!(scenario.attribute("it_is_a_new_turn"), Some("no" | "false" | "0")),
@@ -792,6 +794,7 @@ impl ScenarioEvents {
             let Some(index) = self.handlers.iter().position(|h| Arc::ptr_eq(h, handler)) else { return };
             self.handlers.remove(index);
         }
+        self.handlers_run += 1;
         for change in &handler.changes {
             change.apply(state, &mut self.items, &mut self.variables, primary, None, self.active_side);
         }

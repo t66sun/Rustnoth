@@ -315,6 +315,93 @@ mod tests {
     }
 
     #[test]
+    fn rename_unit_keeps_its_identity_and_literal_name_on_reload_and_campaign_transfer() {
+        use engine_lite::fixed_match::carryover::CampaignCarryover;
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("rustnoth-rename-{stamp}"));
+        fs::create_dir_all(root.join("data/core/images")).unwrap();
+        let source = br#"[scenario]
+id=west
+map_data="Xv,Xv,Xv,Xv,Xv,Xv
+Xv,1 Gg,Gg,Gg,2 Gg,Xv
+Xv,Xv,Xv,Xv,Xv,Xv"
+[side]
+id=hero
+name=Hero
+controller=human
+type=Guard
+[unit]
+id=guide
+name=Guide
+unrenamable=yes
+type=Guard
+x,y=2,1
+[/unit]
+[/side]
+[side]
+id=foe
+type=Guard
+[/side]
+[event]
+name=side 1 turn end
+[endlevel]
+result=victory
+next_scenario=east
+[/endlevel]
+[/event]
+[/scenario]"#;
+        let core = b"[units]\n[unit_type]\nid=Guard\nhitpoints=20\n[/unit_type]\n[/units]";
+        let board = BoardData::from_source(source, core, root.clone(), root.clone(), 125).unwrap();
+        let mut live = Session::new(board.scenario.start(board.seed, |_| unreachable!()).unwrap());
+        let hero = Hex { x: 0, y: 0 };
+        let locked = Hex { x: 1, y: 0 };
+        let empty = Hex { x: 2, y: 0 };
+        let foe = Hex { x: 3, y: 0 };
+        assert_eq!(live.renamable_name(hero), Some("Hero"));
+        for target in [locked, empty, foe] {
+            assert_eq!(live.renamable_name(target), None);
+            assert!(!live.rename_unit(target, "Forbidden"));
+        }
+        assert!(live.history().is_empty());
+        let renamed = "翡翠 \"$2\"";
+        assert!(live.rename_unit(hero, ""));
+        assert_eq!(live.renamable_name(hero), Some(""));
+        assert!(live.rename_unit(hero, renamed));
+        let saves = root.join("saves");
+        save(&saves, "before end turn", &board, Players::HotSeat, None,
+            live.history(), None, None, None).unwrap();
+        let archives = root.join("replays");
+        save_replay(&archives, "names", &board, Players::HotSeat, None, live.history(), None).unwrap();
+        drop(live);
+        drop(board);
+        let (archive, players) = load(&slots(&archives).unwrap()[0], &root).unwrap();
+        let mut playback = Session::with_players(archive.scenario.start(archive.seed, |_| unreachable!()).unwrap(), players);
+        let record = archive.restore.as_ref().unwrap();
+        assert!(record.is_replay());
+        assert_eq!(playback.renamable_name(hero), Some("Hero"));
+        for event in &record.events { event.apply(&mut playback).unwrap(); }
+        assert_eq!(playback.renamable_name(hero), Some(renamed));
+        let (loaded, players) = load(&slots(&saves).unwrap()[0], &root).unwrap();
+        let mut resumed = Session::with_players(loaded.scenario.start(loaded.seed, |_| unreachable!()).unwrap(), players);
+        for event in &loaded.restore.as_ref().unwrap().events {
+            event.apply(&mut resumed).unwrap();
+        }
+        assert_eq!(resumed.history(), [Event::Rename(hero, "".into()), Event::Rename(hero, renamed.into())]);
+        let report = resumed.unit_report(hero, hero).unwrap();
+        assert_eq!(report.id.as_deref(), Some("hero"));
+        assert_eq!(report.name.as_deref(), Some(renamed));
+        resumed.apply(Action::EndTurn).unwrap();
+        let mut campaign = CampaignCarryover::default();
+        resumed.store_campaign_survivors(&mut campaign);
+        let roster = CampaignCarryover::from_replay_roster(&campaign.replay_roster()).unwrap().replay_roster();
+        let army = &roster.children.iter().find(|(tag, n)| tag == "side" && n.attribute("save_id") == Some("hero")).unwrap().1;
+        let veteran = |id| &army.children.iter().find(|(_, n)| n.attribute("id") == Some(id)).unwrap().1;
+        assert_eq!(veteran("hero").attribute("name"), Some(renamed));
+        assert_eq!(veteran("guide").attribute("unrenamable"), Some("yes"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn version_four_keeps_its_recruit_stream_and_authored_objects_on_resave() {
         let temp = std::env::temp_dir().join(format!("rustnoth-legacy-recruit-{}", std::process::id()));
         fs::create_dir_all(temp.join("data/core/images")).unwrap();

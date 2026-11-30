@@ -9,19 +9,13 @@ pub(super) struct Art {
     #[cfg(windows)] label: Option<(String, bool, Texture2D)>,
 }
 
-fn greyscale(pixel: &[u8]) -> u8 {
-    ((77 * u32::from(pixel[0]) + 150 * u32::from(pixel[1]) + 29 * u32::from(pixel[2])) / 256) as u8
-}
 
 impl Art {
     pub(super) fn load(root: &Path) -> Self {
         let images = root.join("images/buttons");
         let backgrounds = ["large-button", "button_normal/button_H22"].map(|name| {
             let path = |suffix| images.join(format!("{name}{suffix}.png"));
-            let disabled = fs::read(path("")).ok().and_then(|bytes| crate::artwork::image(&bytes).ok()).map(|mut image| {
-                for pixel in image.bytes.chunks_exact_mut(4) { let shade = greyscale(pixel); pixel[..3].fill(shade); }
-                Texture2D::from_image(&image)
-            });
+            let disabled = crate::render::load_greyscale(&path(""));
             [load_texture(&path(""), None), load_texture(&path("-active"), None),
              load_texture(&path("-active-pressed"), None), disabled]
         });
@@ -64,6 +58,6 @@ impl Art {
 
 #[test]
 fn disabled_buttons_use_the_stock_weighted_greyscale() {
-    assert_eq!(greyscale(&[64, 128, 192, 255]), 116);
-    assert_eq!(greyscale(&[255, 255, 255, 128]), 255);
+    assert_eq!(crate::render::greyscale(&[64, 128, 192, 255]), 116);
+    assert_eq!(crate::render::greyscale(&[255, 255, 255, 128]), 255);
 }

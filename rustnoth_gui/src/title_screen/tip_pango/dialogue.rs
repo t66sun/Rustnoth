@@ -12,12 +12,16 @@ impl Text {
     }
 
     pub(crate) fn dialogue_caption(&self, text: &str, width: u16) -> Image {
+        self.single_line(text, 22, width, self.message_markup(text), [186, 172, 125])
+    }
+
+    pub(crate) fn single_line(&self, text: &str, size: u16, width: u16, markup: bool, color: [u8; 3]) -> Image {
         unsafe {
             (self.api.pango_layout_set_height)(self.layout, -1);
             (self.api.pango_layout_set_ellipsize)(self.layout, 3); // PANGO_ELLIPSIZE_END
         }
-        let (w, h) = self.prepare(text, 22, Some(width), 0, self.message_markup(text));
-        let image = self.rasterize(w, h, [186, 172, 125]);
+        let (w, h) = self.prepare(text, size, Some(width), 0, markup);
+        let image = self.rasterize(w, h, color);
         unsafe { (self.api.pango_layout_set_ellipsize)(self.layout, 0); }
         image
     }
