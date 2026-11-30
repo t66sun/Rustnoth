@@ -179,7 +179,7 @@ pub struct BoardArt {
     linger: Option<Texture2D>,
     pub(super) linger_color: Option<[i32; 3]>,
     cover: CoverTiles,
-    team_colors: Option<TeamColors>,
+    pub(super) team_colors: Option<TeamColors>,
     pub(super) font: Option<Font>,
     dialogue_font: Option<Font>,
     tutorial_hint: tutorial_hint::Art,
@@ -441,6 +441,19 @@ fn get_texture(cache: &mut HashMap<PathBuf, Option<Texture2D>>, path: PathBuf) -
         .entry(path)
         .or_insert_with_key(|path| load_texture(path, None))
         .clone()
+}
+
+fn greyscale(pixel: &[u8]) -> u8 {
+    ((77 * u32::from(pixel[0]) + 150 * u32::from(pixel[1]) + 29 * u32::from(pixel[2])) / 256) as u8
+}
+
+pub(super) fn load_greyscale(path: &Path) -> Option<Texture2D> {
+    let mut image = crate::artwork::image(&fs::read(path).ok()?).ok()?;
+    for pixel in image.bytes.chunks_exact_mut(4) {
+        let shade = greyscale(pixel);
+        pixel[..3].fill(shade);
+    }
+    Some(Texture2D::from_image(&image))
 }
 
 pub(super) fn load_texture(path: &Path, palette: Option<(&TeamColors, usize)>) -> Option<Texture2D> {

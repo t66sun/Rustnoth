@@ -75,12 +75,15 @@ pub struct SideConfig {
     /// One-based position in the scenario's side roster.
     pub side: usize,
     pub team_names: Vec<String>,
+    pub(crate) user_team_name: String,
+    pub(crate) hidden: bool,
     pub(crate) objectives: ScenarioObjectives,
     pub(crate) controller: SideController,
     pub(crate) objectives_changed: bool,
     pub(crate) defeat_condition: DefeatCondition,
     pub fog: bool,
     pub shroud: bool,
+    pub auto_shroud: bool,
     pub(crate) fog_data: String,
     pub(crate) fog_override: Option<(String, String)>,
     pub(crate) shroud_data: String,
@@ -132,6 +135,8 @@ fn read_side(side: usize, cfg: &Node) -> SideConfig {
     SideConfig {
         side,
         team_names: names(team_names).collect(),
+        user_team_name: cfg.attribute("user_team_name").unwrap_or_default().into(),
+        hidden: bool_attribute(cfg, "hidden", false),
         objectives: ScenarioObjectives::default(),
         controller: cfg.attribute("controller").and_then(SideController::from_wml).unwrap_or(SideController::Ai),
         objectives_changed: false,
@@ -139,6 +144,7 @@ fn read_side(side: usize, cfg: &Node) -> SideConfig {
             .unwrap_or(DefeatCondition::NoLeaderLeft),
         fog: bool_attribute(cfg, "fog", false),
         shroud: bool_attribute(cfg, "shroud", false),
+        auto_shroud: bool_attribute(cfg, "auto_shroud", true),
         fog_data: cfg.attribute("fog_data").unwrap_or_default().to_owned(),
         fog_override: cfg.children.iter().find(|(tag, _)| tag == "fog_override")
             .map(|(_, locations)| (

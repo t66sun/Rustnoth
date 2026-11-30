@@ -24,6 +24,7 @@ mod minimap_buttons;
 mod dialog;
 mod display_preferences;
 mod end_turn;
+mod quit;
 mod frame_trace;
 mod turn_notice;
 mod menu;
@@ -37,6 +38,7 @@ mod saved_game;
 mod replay_viewer;
 mod save_dialog;
 mod unit_list;
+mod status_table;
 mod scenario_report;
 mod screenshot;
 mod title_screen;
@@ -120,12 +122,16 @@ fn main() -> ExitCode {
             std::process::exit(1);
         }
         macroquad::experimental::coroutines::start_coroutine(screenshot::listen());
-        let result = match launch {
-            Launch::Title(title) => title.run().await,
-            Launch::Campaign(browser) => browser.run().await,
-            Launch::Board(data) => show_board(data, Players::HotSeat, None).await,
-            Launch::Skirmish(setup) => setup.run().await,
-        };
+        let result = quit::watch_window(async move {
+            let outcome = match launch {
+                Launch::Title(title) => return title.run().await,
+                Launch::Campaign(browser) => browser.run().await?,
+                Launch::Board(data) => show_board(data, Players::HotSeat, None).await?,
+                Launch::Skirmish(setup) => setup.run().await?,
+            };
+            if let ScreenExit::Title(title) = outcome { title.run().await?; }
+            Ok(())
+        }).await;
         if let Err(error) = result {
             eprintln!("{error}");
             std::process::exit(1);
@@ -307,14 +313,21 @@ fn read_file(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
 
 type LoadedGame = (Box<BoardData>, Players);
 
+enum ScreenExit {
+    Back,
+    Title(title_screen::TitleScreen),
+    Desktop,
+}
+
 enum BoardExit {
     Finished(Option<String>),
     Load(LoadedGame),
+    Quit(ScreenExit),
 }
 
 async fn show_board(mut data: BoardData, mut players: Players,
     mut initial_route: Option<(&campaign_browser::Browser, engine_lite::fixed_match::carryover::CampaignCarryover)>,
-) -> Result<(), Box<dyn Error>> {
+) -> Result<ScreenExit, Box<dyn Error>> {
     loop {
         let restored = data.restore.as_mut().map(saved_game::Restore::take_campaign).transpose()?.flatten();
         let fresh = initial_route.take();
@@ -325,7 +338,8 @@ async fn show_board(mut data: BoardData, mut players: Players,
         loop {
             let current = journey.as_mut().map(|(browser, roster)| (*browser, roster));
             match play_board(data, players, current).await? {
-                BoardExit::Finished(None) => return Ok(()),
+                BoardExit::Quit(destination) => return Ok(destination),
+                BoardExit::Finished(None) => return Ok(ScreenExit::Back),
                 BoardExit::Finished(Some(next)) => {
                     let (browser, roster) = journey.as_mut().ok_or("Missing campaign route")?;
                     data = browser.board(&next, roster)?;
@@ -343,6 +357,7 @@ async fn show_board(mut data: BoardData, mut players: Players,
 
 async fn play_board(mut data: BoardData, players: Players, journey: Option<(&campaign_browser::Browser, &mut engine_lite::fixed_match::carryover::CampaignCarryover)>) -> Result<BoardExit, Box<dyn Error>> {
     frame_trace::mark("board_enter");
+    let _quit_guard = quit::InBattle::enter(&data.wesnoth_root);
     let (browser, mut carryover) = journey.unzip();
     let campaign = browser.is_some();
     let mut restore = data.restore.take();
@@ -447,7 +462,9 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         if session.can_undo_tutorial_move() || data.lesson.as_ref().and_then(|lesson| lesson.undo_from(&session)).is_some() {
             commands.push(map_menus::Command::Undo);
         }
-        if session.can_show_enemy_moves() { commands.push(map_menus::Command::ShowEnemyMoves); }
+        if session.can_show_enemy_moves() {
+            commands.extend([map_menus::Command::ShowEnemyMoves, map_menus::Command::BestEnemyMoves]);
+        }
         let hovered = camera.hex_at(top_menu.target_point(Vec2::from(mouse_position()).to_array()));
         let described = session.observation().and_then(|view| {
             map_menus::described_unit(hovered, selection.unit(), |at| view.units.iter().any(|u| u.position == at))
@@ -464,6 +481,10 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                     commands.push(map_menus::Command::Rename(at));
                 }
             }
+        }
+        if let Some(delayed) = session.shroud_updates_delayed() {
+            commands.push(map_menus::Command::DelayShroud(delayed));
+            if delayed { commands.push(map_menus::Command::UpdateShroud); }
         }
         let can_open_context = session.observation().is_some() && hovered.is_some() && selection.unit().is_none() && menu.is_none()
             && session.enemy_reach().is_none();
@@ -521,7 +542,16 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             Some(map_menus::Command::Rename(at)) => Some(at),
             _ => None,
         };
-        let input_blocked = modal_input || save || describe.is_some() || label_action.is_some() || rename.is_some();
+        let quit = match top.command {
+            Some(map_menus::Command::Quit) => Some(quit::Destination::Title),
+            Some(map_menus::Command::QuitDesktop) => Some(quit::Destination::Desktop),
+            None if !modal_input && menu.is_none() && !save && describe.is_none() => {
+                if is_key_pressed(KeyCode::Escape) { Some(quit::Destination::Title) }
+                else { battle_dialogs.quit_shortcut() }
+            }
+            _ => None,
+        };
+        let input_blocked = modal_input || save || describe.is_some() || label_action.is_some() || rename.is_some() || quit.is_some();
         if !input_blocked && is_key_pressed(KeyCode::G)
             && (is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl)
                 || cfg!(target_os = "macos") && (is_key_down(KeyCode::LeftSuper) || is_key_down(KeyCode::RightSuper))) {
@@ -533,15 +563,24 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         if menu.is_none() && (top.command == Some(map_menus::Command::ShowEnemyMoves)
             || !input_blocked && map_menus::enemy_moves_hotkey()) {
             session.show_enemy_moves(camera.hex_at(Vec2::from(mouse_position()).to_array()));
+        } else if menu.is_none() && (top.command == Some(map_menus::Command::BestEnemyMoves)
+            || !input_blocked && map_menus::command_hotkey(KeyCode::B)) {
+            session.show_best_enemy_moves(camera.hex_at(Vec2::from(mouse_position()).to_array()));
         }
         let board_command = top.command.or_else(|| {
             if !input_blocked && menu.is_none() { map_menus::zoom_hotkey() } else { None }
         });
         match board_command {
+            Some(command @ (map_menus::Command::DelayShroud(_) | map_menus::Command::UpdateShroud)) => {
+                match command {
+                    map_menus::Command::UpdateShroud => { session.update_shroud_now(); }
+                    _ => { session.toggle_shroud_updates(); }
+                }
+                if let Some(view) = session.observation() { art.load(view, &data.assets, &session); }
+            }
             Some(map_menus::Command::ZoomIn) => camera.step_zoom(true),
             Some(map_menus::Command::ZoomOut) => camera.step_zoom(false),
             Some(map_menus::Command::ZoomDefault) => camera.toggle_default_zoom(),
-            Some(map_menus::Command::Quit) => return Ok(BoardExit::Finished(None)),
             Some(map_menus::Command::Undo) => {
                 let restart = || -> Result<_, Box<dyn Error>> {
                     let mut route = opening_roster.as_ref()
@@ -596,9 +635,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             _ => {}
         }
         if !input_blocked && is_key_pressed(KeyCode::Escape) {
-            if menu.take().is_none() {
-                return Ok(BoardExit::Finished(None));
-            }
+            menu = None;
         }
         if !input_blocked && is_mouse_button_pressed(MouseButton::Right) {
             session.dismiss_enemy_moves(camera.hex_at(Vec2::from(mouse_position()).to_array()));
@@ -919,6 +956,19 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                     .map(|line| render::draw_dialogue(line, &data.assets, art, dialogue_page))
             },
         );
+        if let Some(destination) = quit {
+            if title_screen::confirm_quit(&data.wesnoth_root, &locale).await? {
+                let exit = match destination {
+                    quit::Destination::Title => ScreenExit::Title(title_screen::TitleScreen {
+                        root: data.wesnoth_root, seed: data.seed, games: title_screen::Games::Installed,
+                    }),
+                    quit::Destination::Desktop => ScreenExit::Desktop,
+                };
+                return Ok(BoardExit::Quit(exit));
+            }
+            next_frame().await;
+            continue;
+        }
         if let Some(dialog) = battle_dialog {
             match battle_dialogs.show(dialog, &data, session.observation(), &mut locale).await {
                 Ok(Some(game)) => return Ok(BoardExit::Load(game)),
@@ -985,6 +1035,15 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                     Ok(()) => format!("Saved {name}"),
                     Err(e) => format!("Save failed: {e}"),
                 });
+            }
+            next_frame().await;
+            continue;
+        }
+        if top.command == Some(map_menus::Command::StatusTable) && let Some(view) = session.observation() {
+            match status_table::show(&data, &session, view, players, &locale, &art).await {
+                Ok(Some(at)) => camera.center_world([at.x as f32 * 0.75 + 0.5, at.y as f32 + at.x.rem_euclid(2) as f32 * 0.5 + 0.5]),
+                Ok(None) => {}
+                Err(error) => message = Some(error.to_string()),
             }
             next_frame().await;
             continue;

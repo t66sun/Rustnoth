@@ -22,12 +22,21 @@ impl Session<'_> {
     }
 
     pub fn show_enemy_moves(&mut self, cursor: Option<Hex>) {
+        self.show_combined_reach(cursor, false);
+    }
+
+    pub fn show_best_enemy_moves(&mut self, cursor: Option<Hex>) {
+        self.show_combined_reach(cursor, true);
+    }
+
+    fn show_combined_reach(&mut self, cursor: Option<Hex>, ignore_units: bool) {
         if !self.can_show_enemy_moves() { return; }
         let Some(view) = self.observation.as_ref() else { return };
         let side = view.side;
         let wait_for_empty = view.units.iter().any(|u| Some(u.position) == cursor);
         self.enemy_moves = Display {
-            reach: Some(self.game.enemy_reach(side, None, cursor)),
+            reach: Some(if ignore_units { self.game.best_enemy_reach(side, cursor) }
+                else { self.game.enemy_reach(side, None, cursor) }),
             combined: true, wait_for_empty,
             last_hover: cursor,
         };
