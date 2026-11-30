@@ -1,11 +1,12 @@
 //! Persistent battlefield labels. Team labels take precedence over global labels at the same hex.
 mod editor;
+mod settings;
 pub(super) use editor::{edit, shortcut};
 use crate::{render::{self, BoardArt}, title_screen::locale::Locale};
-use engine_lite::{hex::Hex, observation::{Observation, ObservedTile}, wml::Node};
+use engine_lite::{hex::Hex, observation::{Observation, ObservedTile}, wml::{Node, Value}};
 use macroquad::prelude::*;
 use rustnoth_gui::{layout::BoardLayout, save_replay::set};
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::{BTreeMap, BTreeSet}, path::Path};
 
 struct Label {
     config: Node,
@@ -51,6 +52,8 @@ fn tile(view: &Observation, at: Hex) -> Option<&ObservedTile> {
 #[derive(Default)]
 pub(super) struct Labels {
     teams: BTreeMap<usize, String>,
+    public_sides: BTreeMap<usize, settings::PublicSide>,
+    hidden: BTreeSet<settings::Category>,
     entries: BTreeMap<Hex, BTreeMap<String, Label>>,
     modified: bool,
 }
@@ -63,6 +66,14 @@ impl Labels {
             let team = side.attribute("team_name").filter(|s| !s.is_empty()).map(str::to_owned)
                 .unwrap_or_else(|| number.to_string());
             labels.teams.insert(number, team);
+            if !matches!(side.attribute("hidden"), Some("yes" | "true" | "on" | "1")) {
+                let name = ["side_name", "user_team_name"].iter().find_map(|key| {
+                    side.attributes.get(*key).filter(|v| !v.text.is_empty()).cloned()
+                });
+                labels.public_sides.insert(number, settings::PublicSide {
+                    name, color: side.attribute("color").filter(|s| !s.is_empty()).map(str::to_owned),
+                });
+            }
         }
         labels.read_entries(scenario);
         labels
@@ -153,7 +164,7 @@ impl Labels {
         let zoom = (layout.tile_size() / 72.).max(1.);
         let size = (14. * zoom).round() as u16;
         for at in self.entries.keys() {
-            let Some(label) = self.current(*at, view) else { continue };
+            let Some(label) = self.displayed(*at, view) else { continue };
             let [x, y] = layout.tile_origin(*at);
             let center = x + layout.tile_size() / 2.;
             let top = y + layout.tile_size() - f32::from(size);
@@ -215,6 +226,44 @@ mod tests {
         assert_eq!(resumed.text(locked, &a), "Citadel");
         assert_eq!(resumed.text(at, &a), "");
         assert_eq!(resumed.text(at, &b), "attack");
+    }
+
+    #[test]
+    fn label_settings_apply_to_visible_public_labels_team_labels_and_authored_categories() {
+        use settings::Category::*;
+        let cfg = wml::parse("[side]\nteam_name=A\n[/side]\n[side]\nteam_name=B\nhidden=yes\n[/side]\n\
+            [label]\nx=1\ny=1\ntext=Castle\ncategory=Places\n[/label]\n\
+            [label]\nx=2\ny=1\ntext=Enemy signal\ncategory=Secret\nteam_name=B\n[/label]\n\
+            [label]\nx=3\ny=1\ntext=Ambush\ncategory=Ambushes\nvisible_in_fog=no\n[/label]").unwrap();
+        let mut labels = Labels::new(&cfg);
+        let mut player = view(1);
+        player.tiles[2].visible = false;
+        let castle = Hex { x: 0, y: 0 };
+        let team = Hex { x: 0, y: 1 };
+        let public = Hex { x: 1, y: 1 };
+        labels.place(team, &player, true, "Meet here".into(), RED);
+        labels.place(public, &player, false, "Bridge".into(), RED);
+
+        let places = Named("Places".into());
+        let rows = vec![places.clone(), Side(1), Team];
+        assert_eq!(labels.categories(&player), rows);
+        assert!(labels.hidden.is_empty());
+        assert!(labels.displayed(castle, &player).is_some());
+        labels.accept_settings([(places.clone(), false), (Team, false)]);
+        assert!(labels.displayed(castle, &player).is_none());
+        assert!(!labels.editable(castle, &player));
+        assert!(labels.displayed(team, &player).is_none());
+        assert_eq!(labels.displayed(public, &player).unwrap().text, "Bridge");
+        assert_eq!(labels.categories(&player), rows);
+        labels.accept_settings([(places, true), (Team, true), (Side(1), false)]);
+        assert_eq!(labels.displayed(castle, &player).unwrap().text, "Castle");
+        assert!(labels.displayed(team, &player).is_none());
+        assert!(labels.displayed(public, &player).is_none());
+        labels.accept_settings([(Side(1), true)]);
+        assert_eq!(labels.displayed(team, &player).unwrap().text, "Meet here");
+        assert!(labels.displayed(team, &view(2)).is_none());
+        assert!(labels.displayed(Hex { x: 1, y: 0 }, &player).is_none());
+        assert!(labels.displayed(Hex { x: 2, y: 0 }, &player).is_none());
     }
 
     #[test]

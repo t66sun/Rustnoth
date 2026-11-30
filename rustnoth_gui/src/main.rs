@@ -448,6 +448,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             commands.push(map_menus::Command::Undo);
         }
         if session.can_show_enemy_moves() { commands.push(map_menus::Command::ShowEnemyMoves); }
+        if session.observation().is_some() { commands.push(map_menus::Command::LabelSettings); }
         let hovered = camera.hex_at(top_menu.target_point(Vec2::from(mouse_position()).to_array()));
         let described = session.observation().and_then(|view| {
             map_menus::described_unit(hovered, selection.unit(), |at| view.units.iter().any(|u| u.position == at))
@@ -510,7 +511,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             _ => None,
         });
         let label_action = match top.command {
-            Some(cmd @ (map_menus::Command::SetLabel(_) | map_menus::Command::ClearLabels)) => Some((cmd, false)),
+            Some(cmd @ (map_menus::Command::SetLabel(_) | map_menus::Command::ClearLabels | map_menus::Command::LabelSettings)) => Some((cmd, false)),
             None if !modal_input && menu.is_none() => map_labels::shortcut(&commands),
             _ => None,
         };
@@ -940,6 +941,10 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         }
         if let Some((command, team_only)) = label_action && let Some(view) = session.observation() {
             match command {
+                map_menus::Command::LabelSettings => {
+                    let names = if players == Players::HotSeat { data.turn_names.as_slice() } else { &[] };
+                    data.labels.settings(view, &data.wesnoth_root, &mut locale, &art, names).await;
+                }
                 map_menus::Command::SetLabel(at) => {
                     let current = data.labels.text(at, view);
                     if let Some((text, team)) = map_labels::edit(&data.wesnoth_root, &locale, art.font.as_ref(), current, team_only).await {

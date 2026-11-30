@@ -638,6 +638,10 @@ impl BoardArt {
         side_color(self.team_colors.as_ref(), side)
     }
 
+    pub(super) fn label_category_color(&self, side: usize) -> [u8; 3] {
+        self.team_colors.as_ref().and_then(|colors| colors.primary_color(side)).unwrap_or([215; 3])
+    }
+
     pub(crate) fn draw_map_label(&self, layout: &BoardLayout, hex: Hex, label: &str, highlight: bool, visible_in_fog: bool) {
         if self.cover.cells.iter().any(|(at, cover)| *at == hex && (*cover == Cover::Shroud || !visible_in_fog)) { return; }
         let view = board_viewport();

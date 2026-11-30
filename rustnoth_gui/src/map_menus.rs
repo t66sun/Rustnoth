@@ -21,6 +21,7 @@ pub(super) enum Command {
     Quit,
     NextUnit,
     ShowEnemyMoves,
+    LabelSettings,
     Recruit,
     RecruitAt(Hex),
     RecallAt(Hex),
@@ -48,6 +49,7 @@ impl Command {
             Self::Quit => ("quit", "Quit to Menu"),
             Self::NextUnit => ("cycle", "Next Unit"),
             Self::ShowEnemyMoves => ("showenemymoves", "Show Enemy Moves"),
+            Self::LabelSettings => ("label_settings", "Show/Hide Labels"),
             Self::Recruit | Self::RecruitAt(_) => ("recruit", "Recruit"),
             Self::Recall | Self::RecallAt(_) => ("recall", "Recall"),
             Self::Describe(_) => ("describeunit", "Unit Type Description"),
@@ -243,7 +245,7 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
         .copied()
         .filter(|c| match group {
             Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::UnitList | Command::Save | Command::SaveReplay | Command::Quit),
-            Group::Actions => matches!(c, Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::ShowEnemyMoves),
+            Group::Actions => matches!(c, Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::ShowEnemyMoves | Command::LabelSettings),
             Group::Context => matches!(c, Command::Undo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::RecruitAt(_) | Command::RecallAt(_) | Command::SetLabel(_) | Command::ClearLabels),
         })
         .collect();
@@ -256,7 +258,7 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
         });
     } else if group == Group::Actions {
         entries.sort_by_key(|c| match c {
-            Command::Undo => 0, Command::NextUnit => 1, Command::Recruit => 2, Command::Recall => 3, _ => 4,
+            Command::Undo => 0, Command::NextUnit => 1, Command::Recruit => 2, Command::Recall => 3, Command::LabelSettings => 5, _ => 4,
         });
     }
     entries
@@ -418,6 +420,14 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn show_hide_labels_follows_enemy_moves_in_actions_only() {
+        let commands = [Command::LabelSettings, Command::ShowEnemyMoves];
+        assert_eq!(items(Group::Actions, &commands), [Command::ShowEnemyMoves, Command::LabelSettings]);
+        assert!(!items(Group::Context, &commands).contains(&Command::LabelSettings));
+        assert!(!items(Group::Menu, &commands).contains(&Command::LabelSettings));
+        assert_eq!(Command::LabelSettings.metadata(), ("label_settings", "Show/Hide Labels"));
+    }
     #[test]
     fn the_context_menu_describes_known_terrain_at_the_reference_hex() {
         let land = Hex { x: 3, y: 2 };
