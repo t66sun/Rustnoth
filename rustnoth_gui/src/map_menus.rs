@@ -19,6 +19,7 @@ pub(super) enum Command {
     Dialog(BattleDialog),
     Save,
     SaveReplay,
+    SaveMap,
     Quit,
     QuitDesktop,
     NextUnit,
@@ -49,6 +50,7 @@ impl Command {
             Self::StatusTable => ("statustable", "Status Table"),
             Self::Save => ("save", "Save Game"),
             Self::SaveReplay => ("savereplay", "Save Replay"),
+            Self::SaveMap => ("savemap", "Save Map"),
             Self::Quit => ("quit", "Quit to Menu"),
             Self::QuitDesktop => ("quit-to-desktop", "Quit to Desktop"),
             Self::NextUnit => ("cycle", "Next Unit"),
@@ -179,6 +181,7 @@ pub(super) fn available(objectives: bool, units: bool, can_cycle: bool, actions:
         Command::Dialog(BattleDialog::Load),
         Command::Save,
         Command::SaveReplay,
+        Command::SaveMap,
         Command::Dialog(BattleDialog::Preferences),
         Command::Dialog(BattleDialog::Help),
         Command::Quit,
@@ -252,7 +255,7 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
         .iter()
         .copied()
         .filter(|c| match group {
-            Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::StatusTable | Command::UnitList | Command::Save | Command::SaveReplay | Command::Quit | Command::QuitDesktop),
+            Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::StatusTable | Command::UnitList | Command::Save | Command::SaveReplay | Command::SaveMap | Command::Quit | Command::QuitDesktop),
             Group::Actions => matches!(c, Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::ShowEnemyMoves | Command::BestEnemyMoves),
             Group::Context => matches!(c, Command::Undo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::RecruitAt(_) | Command::RecallAt(_) | Command::SetLabel(_) | Command::ClearLabels),
         })
@@ -559,9 +562,9 @@ mod tests {
         use BattleDialog::*;
         use Command::*;
         assert_eq!(items(Group::Menu, &available(true, true, true, &[])),
-            [Objectives, Dialog(Achievements), StatusTable, UnitList, Dialog(Load), Save, SaveReplay, Dialog(Preferences), Dialog(Help), Quit, QuitDesktop]);
+            [Objectives, Dialog(Achievements), StatusTable, UnitList, Dialog(Load), Save, SaveReplay, SaveMap, Dialog(Preferences), Dialog(Help), Quit, QuitDesktop]);
         assert_eq!(items(Group::Menu, &available(false, false, false, &[])),
-            [Dialog(Achievements), StatusTable, Dialog(Load), Save, SaveReplay, Dialog(Preferences), Dialog(Help), Quit, QuitDesktop]);
+            [Dialog(Achievements), StatusTable, Dialog(Load), Save, SaveReplay, SaveMap, Dialog(Preferences), Dialog(Help), Quit, QuitDesktop]);
         assert_eq!(order_shortcut(&[StatusTable], |key| key == KeyCode::S, |key| key == KeyCode::LeftAlt), Some(StatusTable));
     }
 

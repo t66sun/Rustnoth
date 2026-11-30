@@ -37,6 +37,7 @@ mod story;
 mod saved_game;
 mod replay_viewer;
 mod save_dialog;
+mod save_map;
 mod unit_list;
 mod status_table;
 mod scenario_report;
@@ -1011,6 +1012,14 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 });
             }
             next_frame().await;
+            continue;
+        }
+        if top.command == Some(map_menus::Command::SaveMap) && let Some(map) = session.export_map() {
+            match save_map::show(&data.wesnoth_root, &locale, art.font.as_ref(), &map).await {
+                Ok(true) => turn_notice::over_board(&data.wesnoth_root, art.font.as_ref(), locale.game("Map saved.")).await,
+                Ok(false) => {},
+                Err(error) => message = Some(locale.game("Could not save the map: $msg").replace("$msg", &error.to_string())),
+            }
             continue;
         }
         if top.command == Some(map_menus::Command::StatusTable) && let Some(view) = session.observation() {

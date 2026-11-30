@@ -413,6 +413,10 @@ impl<'rules> Session<'rules> {
         self.observation.as_ref().map(|view| self.game.known_border(view.side)).unwrap_or_default()
     }
 
+    pub fn export_map(&self) -> Option<String> {
+        self.observation.as_ref().map(|view| self.game.export_map(view))
+    }
+
     pub fn map_item_images(&self) -> Vec<(Hex, &str)> {
         self.observation.as_ref().map(|view| self.game.map_item_images(view.side)).unwrap_or_default()
     }
