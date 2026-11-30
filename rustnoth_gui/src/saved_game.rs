@@ -138,6 +138,9 @@ pub(super) fn save(
         fs::write(draft.join("name.txt"), name)?;
         fs::write(draft.join("scenario.cfg"), &data.source)?;
         fs::write(draft.join("rules.cfg"), &data.core)?;
+        if let Some(labels) = data.labels.checkpoint() {
+            wml_emit::write_translatable_config(fs::File::create(draft.join("labels.cfg"))?, &labels)?;
+        }
         if let Some(map) = map {
             fs::write(draft.join("board.map"), map)?;
         }
@@ -224,6 +227,11 @@ pub(super) fn load(slot: &Slot, root: &Path) -> Result<(BoardData, Players), Box
         root.to_owned(),
         seed,
     )?;
+    match fs::read(dir.join("labels.cfg")) {
+        Ok(bytes) => data.labels.restore(&wml::parse(bytes)?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
     let campaign = match record.attribute("kind") {
         Some("campaign") => Some(Browser::load_route(&dir.join("campaign.cfg"), &data)?),
         None => None,

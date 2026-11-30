@@ -29,6 +29,7 @@ mod turn_notice;
 mod menu;
 mod recruit_dialog;
 mod map_menus;
+mod map_labels;
 mod render;
 mod setup;
 mod story;
@@ -244,6 +245,7 @@ impl Launch {
 }
 
 struct BoardData {
+    labels: map_labels::Labels,
     fresh_command_seeds: bool,
     tutorial_award: Option<title_screen::tutorial_progress::Award>,
     source: Vec<u8>,
@@ -267,7 +269,7 @@ impl BoardData {
         if !images.is_dir() {
             return Err(format!("Wesnoth image directory is missing at {}", images.display()).into());
         }
-        let (scenario, (assets, title, story, default_objectives, skip_turn_confirmation, turn_names, tutorial_award, fresh_command_seeds)) =
+        let (scenario, (assets, title, story, default_objectives, skip_turn_confirmation, turn_names, tutorial_award, fresh_command_seeds, labels)) =
             Bundle::parse_with_core_and(source, core, |sources| {
                 let config = sources.scenario;
                 let fresh_command_seeds = sources.bundle.attribute("rustnoth_interactive_rng") == Some("yes")
@@ -277,9 +279,10 @@ impl BoardData {
                 let story = story::read(config, &title);
                 Ok((assets, title, story, render::objectives::ScenarioDefault::read(config), end_turn::side_overrides(config),
                     turn_notice::names(config), title_screen::tutorial_progress::Award::from_victory(config),
-                    fresh_command_seeds))
+                    fresh_command_seeds, map_labels::Labels::new(config)))
             })?;
         Ok(Self {
+            labels,
             source: source.to_vec(), core: core.to_vec(), restore: None,
             fresh_command_seeds,
             scenario,
@@ -370,6 +373,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
     let mut skip_ai = display_preferences::skip_ai_moves()?;
     let preference_dir = display_preferences::config_directory()?;
     let mut locale = title_screen::locale::Locale::load(&data.wesnoth_root, title_screen::locale::saved(&preference_dir)?)?;
+    data.labels.localize(&data.wesnoth_root, &mut locale);
     frame_trace::mark("art_begin");
     let mut art = render::BoardArt::new(&data.wesnoth_root, speed, &locale)?;
     frame_trace::mark("art_ready");
@@ -458,10 +462,17 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 commands.push(map_menus::Command::Describe(at));
             }
         }
-        top_art.prepare(&commands, &locale, art.font.as_ref());
         let can_open_context = session.observation().is_some() && hovered.is_some() && selection.unit().is_none() && menu.is_none()
             && session.enemy_reach().is_none();
         let auto_objectives = !walking && session.has_objective_notice();
+        if menu.is_none() && !session.has_computer_action() && let Some(view) = session.observation() {
+            if let Some(at) = hovered.filter(|at| data.labels.editable(*at, view)
+                && !data.lesson.as_ref().is_some_and(|lesson| lesson.locked_label(*at))) {
+                commands.push(map_menus::Command::SetLabel(at));
+            }
+            commands.push(map_menus::Command::ClearLabels);
+        }
+        top_art.prepare(&commands, &locale, art.font.as_ref());
         let mut top = if walking || dialogue_open || auto_objectives { map_menus::Response {handled:false,command:None} } else { top_menu.input(&commands, can_open_context, &top_art) };
         let keyboard_order = !walking && !dialogue_open && !auto_objectives && !top.handled && menu.is_none();
         if keyboard_order && let Some(command) = map_menus::order_shortcut(&commands, is_key_pressed, is_key_down) {
@@ -498,7 +509,12 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 .map(|u| title_screen::HelpTarget::Unit(u.type_id.clone())),
             _ => None,
         });
-        let input_blocked = modal_input || save || describe.is_some();
+        let label_action = match top.command {
+            Some(cmd @ (map_menus::Command::SetLabel(_) | map_menus::Command::ClearLabels)) => Some((cmd, false)),
+            None if !modal_input && menu.is_none() => map_labels::shortcut(&commands),
+            _ => None,
+        };
+        let input_blocked = modal_input || save || describe.is_some() || label_action.is_some();
         if !input_blocked && is_key_pressed(KeyCode::G)
             && (is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl)
                 || cfg!(target_os = "macos") && (is_key_down(KeyCode::LeftSuper) || is_key_down(KeyCode::RightSuper))) {
@@ -830,7 +846,8 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 Err(error) => { after_walk = None; message = Some(error.to_string()); menu = None; }
             }
         }
-        let draw_controls = |art: &mut render::BoardArt, layout: Option<&BoardLayout>, prompt: &str, turn: Option<&str>, enabled: bool| {
+        let draw_controls = |art: &mut render::BoardArt, layout: Option<&BoardLayout>, view: Option<&engine_lite::observation::Observation>, prompt: &str, turn: Option<&str>, enabled: bool| {
+            if let (Some(layout), Some(view)) = (layout, view) { data.labels.draw(art, view, layout); }
             if let Some(lesson) = &data.lesson { lesson.draw_labels(art, layout); }
             if !prompt.is_empty() {
                 art.draw_tutorial_print(prompt, &data.wesnoth_root);
@@ -846,7 +863,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         if let Some(fight) = session.take_combat() && camera.layout().is_some() {
             frame_trace::input("animation_begin");
             render::combat_motion::show(fight, &session, &mut camera, &mut art, &data.assets,
-                |art, layout| draw_controls(art, layout, &visible_prompt, visible_turn_label, turn_enabled)).await;
+                |art, layout| draw_controls(art, layout, session.observation(), &visible_prompt, visible_turn_label, turn_enabled)).await;
             frame_trace::mark("animation_end");
         }
         if clicked && under_mouse.is_some() {
@@ -890,7 +907,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 menu: menu.as_ref().filter(|menu| attack_dialog.is_none() && !menu.offers_recruit()),
             },
             |art| {
-                draw_controls(art, camera.layout(), &visible_prompt, visible_turn_label, turn_enabled);
+                draw_controls(art, camera.layout(), session.observation(), &visible_prompt, visible_turn_label, turn_enabled);
                 session.dialogue().filter(|_| !briefing_scroll && !art.walk.active())
                     .map(|line| render::draw_dialogue(line, &data.assets, art, dialogue_page))
             },
@@ -917,6 +934,25 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         if let Some(target) = describe {
             if let Err(error) = title_screen::show_board_help(&data, session.observation(), Some(target), &mut locale).await {
                 message = Some(error.to_string());
+            }
+            next_frame().await;
+            continue;
+        }
+        if let Some((command, team_only)) = label_action && let Some(view) = session.observation() {
+            match command {
+                map_menus::Command::SetLabel(at) => {
+                    let current = data.labels.text(at, view);
+                    if let Some((text, team)) = map_labels::edit(&data.wesnoth_root, &locale, art.font.as_ref(), current, team_only).await {
+                        data.labels.place(at, view, team, text, art.label_side_color(view.side));
+                    }
+                }
+                map_menus::Command::ClearLabels => {
+                    if end_turn::confirm_titled(&data.wesnoth_root, &locale, locale.game("Clear Labels"),
+                        "Are you sure you want to clear map labels?").await {
+                        data.labels.clear(view.side);
+                    }
+                }
+                _ => unreachable!(),
             }
             next_frame().await;
             continue;

@@ -26,6 +26,8 @@ pub(super) enum Command {
     RecallAt(Hex),
     DescribeTerrain(Hex),
     Describe(Hex),
+    SetLabel(Hex),
+    ClearLabels,
     Disband,
     Recall,
     Undo,
@@ -61,6 +63,8 @@ impl Command {
             Self::ZoomOut => ("zoomout", "Zoom Out"),
             Self::ZoomDefault => ("zoomdefault", "Default Zoom"),
             Self::DescribeTerrain(_) => ("describeterrain", "Terrain Description"),
+            Self::SetLabel(_) => ("labelterrain", "Set Label"),
+            Self::ClearLabels => ("clearlabels", "Clear Labels"),
         }
     }
 }
@@ -240,14 +244,16 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
         .filter(|c| match group {
             Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::UnitList | Command::Save | Command::SaveReplay | Command::Quit),
             Group::Actions => matches!(c, Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::ShowEnemyMoves),
-            Group::Context => matches!(c, Command::Undo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::RecruitAt(_) | Command::RecallAt(_)),
+            Group::Context => matches!(c, Command::Undo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::RecruitAt(_) | Command::RecallAt(_) | Command::SetLabel(_) | Command::ClearLabels),
         })
         .collect();
     if group == Group::Context {
-        entries.sort_by_key(|c| match c {
-            Command::RecruitAt(_) => 0, Command::RecallAt(_) => 1, Command::Undo => 2, _ => 3,
-        });
         entries.extend(Command::ZOOM);
+        entries.sort_by_key(|c| match c {
+            Command::RecruitAt(_) => 0, Command::RecallAt(_) => 1, Command::Undo => 2,
+            Command::DescribeTerrain(_) => 3, Command::Describe(_) => 4,
+            Command::SetLabel(_) => 6, Command::ClearLabels => 7, _ => 5,
+        });
     } else if group == Group::Actions {
         entries.sort_by_key(|c| match c {
             Command::Undo => 0, Command::NextUnit => 1, Command::Recruit => 2, Command::Recall => 3, _ => 4,
