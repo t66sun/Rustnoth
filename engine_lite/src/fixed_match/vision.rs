@@ -95,6 +95,7 @@ impl FixedMatch<'_> {
     }
 
     pub(super) fn commit_deferred_sight(&mut self, side: usize) {
+        self.last_move_reversible = false;
         self.vision[side - 1].add_sight(std::mem::take(&mut self.deferred_sight));
     }
 

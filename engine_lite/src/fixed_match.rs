@@ -167,6 +167,7 @@ pub struct FixedMatch<'data> {
     village_owners: BTreeMap<Hex, usize>,
     vision: Vec<VisibilityMask>,
     deferred_sight: BTreeSet<Hex>,
+    last_move_reversible: bool,
     presentation: Vec<(Vec<usize>, dialogue::Presentation)>,
     tutorial_print: Option<crate::wml::Node>,
     tutorial_undo_print: Option<crate::wml::Value>,
@@ -217,6 +218,7 @@ impl<'data> FixedMatch<'data> {
             current_round: scenario.start_round,
             kill_stack: Vec::new(),
             deferred_sight: BTreeSet::new(),
+            last_move_reversible: false,
             firing_enemies_defeated: false,
             vision: scenario.sides.iter().map(|side| VisibilityMask::from_side(map, side)).collect(),
             state: MatchState::Playing(Turn {
@@ -682,8 +684,9 @@ impl<'data> FixedMatch<'data> {
         }
         let rng_before = self.rng.seed_and_calls();
         let handlers_before = self.scenario.events.handlers_run;
+        let mut reversible_move = false;
         match action {
-            Action::Move { from, to } => self.walk(turn.side, from, to, movement_trace)?,
+            Action::Move { from, to } => reversible_move = self.walk(turn.side, from, to, movement_trace)?,
             Action::Attack(choice) => {
                 if self.scenario.board.unit_at(choice.to).is_some()
                     && !self.unit_visible_on_known_hex(turn.side, choice.to)
@@ -769,12 +772,16 @@ impl<'data> FixedMatch<'data> {
         }
         // Native finishes a non-undoable command by committing the pending routes,
         // including a recruit with random traits or a matching WML movement event.
-        if !self.deferred_sight.is_empty()
-            && (self.rng.seed_and_calls() != rng_before || self.scenario.events.handlers_run != handlers_before)
-        {
+        let triggered = self.rng.seed_and_calls() != rng_before || self.scenario.events.handlers_run != handlers_before;
+        self.last_move_reversible = reversible_move && !triggered;
+        if triggered && !self.deferred_sight.is_empty() {
             self.commit_deferred_sight(turn.side);
         }
         Ok(self.state())
+    }
+
+    pub fn last_move_reversible(&self) -> bool {
+        self.last_move_reversible && matches!(self.state, MatchState::Playing(_))
     }
 
     fn fire_unit_event(&mut self, name: &str, position: Hex) -> Result<(), MatchError> {
