@@ -39,6 +39,7 @@ pub(super) enum Command {
     Disband,
     Recall,
     Undo,
+    Redo,
     ZoomIn,
     ZoomOut,
     ZoomDefault,
@@ -69,6 +70,7 @@ impl Command {
             Self::Rename(_) => ("renameunit", "Rename Unit"),
             Self::Disband => ("", "Dismiss veteran"),
             Self::Undo => ("undo", "Undo"),
+            Self::Redo => ("redo", "Redo"),
             Self::Dialog(dialog) => (match dialog {
                 BattleDialog::Achievements => "achievements",
                 BattleDialog::Preferences => "preferences",
@@ -255,6 +257,10 @@ pub(super) fn order_shortcut(commands: &[Command], pressed: impl Fn(KeyCode) -> 
         Command::UpdateShroud
     } else if !shift && !alt && !ctrl && !cmd && pressed(N) {
         Command::NextUnit
+    } else if !shift && !alt && !ctrl && !cmd && pressed(U) {
+        Command::Undo
+    } else if !shift && !alt && !ctrl && !cmd && pressed(R) {
+        Command::Redo
     } else if !shift && !alt && command_mod && pressed(N) {
         return commands.iter().copied().find(|c| matches!(c, Command::Rename(_)));
     } else if !shift && !alt && command_mod && pressed(R) {
@@ -275,21 +281,21 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
         .copied()
         .filter(|c| match group {
             Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::StatusTable | Command::UnitList | Command::Save | Command::SaveReplay | Command::SaveMap | Command::Quit | Command::QuitDesktop),
-            Group::Actions => matches!(c, Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::ShowEnemyMoves | Command::BestEnemyMoves | Command::DelayShroud(_) | Command::UpdateShroud | Command::LabelSettings),
-            Group::Context => matches!(c, Command::Undo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::Rename(_) | Command::RecruitAt(_) | Command::RecallAt(_) | Command::SetLabel(_) | Command::ClearLabels),
+            Group::Actions => matches!(c, Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::Redo | Command::ShowEnemyMoves | Command::BestEnemyMoves | Command::DelayShroud(_) | Command::UpdateShroud | Command::LabelSettings),
+            Group::Context => matches!(c, Command::Undo | Command::Redo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::Rename(_) | Command::RecruitAt(_) | Command::RecallAt(_) | Command::SetLabel(_) | Command::ClearLabels),
         })
         .collect();
     if group == Group::Context {
         entries.extend(Command::ZOOM);
         entries.sort_by_key(|c| match c {
-            Command::RecruitAt(_) => 0, Command::RecallAt(_) => 1, Command::Undo => 2,
+            Command::RecruitAt(_) => 0, Command::RecallAt(_) => 1, Command::Undo | Command::Redo => 2,
             Command::DescribeTerrain(_) => 3, Command::Describe(_) => 4,
             Command::Rename(_) => 5, Command::SetLabel(_) => 7, Command::ClearLabels => 8, _ => 6,
         });
         entries.extend(commands.iter().copied().filter(|c| matches!(c, Command::DelayShroud(_) | Command::UpdateShroud)));
     } else if group == Group::Actions {
         entries.sort_by_key(|c| match c {
-            Command::Undo => 0, Command::NextUnit => 1, Command::Recruit => 2, Command::Recall => 3,
+            Command::Undo | Command::Redo => 0, Command::NextUnit => 1, Command::Recruit => 2, Command::Recall => 3,
             Command::DelayShroud(_) => 5, Command::UpdateShroud => 6, Command::LabelSettings => 7, _ => 4,
         });
     }
@@ -362,12 +368,6 @@ impl State {
                 self.reset_focus(pointer);
                 self.context_target = pointer;
                 return Response { handled: true, command: None };
-            }
-            if commands.contains(&Command::Undo) && is_key_pressed(KeyCode::U) && ![
-                KeyCode::LeftAlt, KeyCode::RightAlt, KeyCode::LeftControl, KeyCode::RightControl,
-                KeyCode::LeftShift, KeyCode::RightShift, KeyCode::LeftSuper, KeyCode::RightSuper,
-            ].into_iter().any(is_key_down) {
-                return Response { handled: true, command: Some(Command::Undo) };
             }
         }
         if click {
@@ -621,6 +621,18 @@ mod tests {
         ]);
         let state = State { context_target: vec2(100., 200.), ..Default::default() };
         assert_eq!(state.anchor(Group::Context, geometry(1024., 768.).0, 1.), vec2(100., 200.));
+    }
+
+    #[test]
+    fn movement_undo_and_redo_follow_native_menu_order_and_unmodified_keys() {
+        let commands = [Command::NextUnit, Command::Undo, Command::Redo];
+        assert_eq!(items(Group::Actions, &commands), [Command::Undo, Command::Redo, Command::NextUnit]);
+        assert_eq!(&items(Group::Context, &commands)[..2], &[Command::Undo, Command::Redo]);
+        for (key, command) in [(KeyCode::U, Command::Undo), (KeyCode::R, Command::Redo)] {
+            assert_eq!(order_shortcut(&commands, |k| k == key, |_| false), Some(command));
+            assert_eq!(order_shortcut(&commands, |k| k == key, |k| k == KeyCode::LeftShift), None);
+            assert_eq!(order_shortcut(&[], |k| k == key, |_| false), None);
+        }
     }
     #[test]
     fn releasing_a_deselection_or_sidebar_click_does_not_open_the_context_menu() {

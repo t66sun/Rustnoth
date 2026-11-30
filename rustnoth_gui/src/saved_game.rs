@@ -22,6 +22,7 @@ pub(super) struct Restore {
     pub replay_roster: Option<engine_lite::fixed_match::carryover::CampaignCarryover>,
     pub map: Option<String>,
     pub events: Vec<Event>,
+    pub redo: Vec<Event>,
     pub tutorial_hints: Option<crate::tutorial::SavedHints>,
     pub camera: Option<[f32; 3]>,
     pub selected: Option<Hex>,
@@ -96,6 +97,13 @@ pub(super) fn save(
     selected: Option<Hex>,
     campaign: Option<CampaignSave<'_>>,
 ) -> io::Result<()> {
+    save_with_redo(base, name, data, players, map, events, &[], camera, selected, campaign)
+}
+
+pub(super) fn save_with_redo(
+    base: &Path, name: &str, data: &BoardData, players: Players, map: Option<&str>,
+    events: &[Event], redo: &[Event], camera: Option<[f32; 3]>, selected: Option<Hex>, campaign: Option<CampaignSave<'_>>,
+) -> io::Result<()> {
     let mut record = Node::default();
     set(&mut record, "format", 6);
     set(&mut record, "seed", data.seed);
@@ -126,6 +134,7 @@ pub(super) fn save(
     record
         .children
         .extend(events.iter().map(|event| ("step".into(), event.encode())));
+    record.children.extend(redo.iter().map(|event| ("redo".into(), event.encode())));
     fs::create_dir_all(base)?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -184,10 +193,15 @@ pub(super) fn load(slot: &Slot, root: &Path) -> Result<(BoardData, Players), Box
         _ => return Err(invalid("Unknown control mode in saved game").into()),
     };
     let mut events = Vec::new();
+    let mut redo = Vec::new();
     let mut tutorial = None;
     for (tag, step) in &record.children {
         match tag.as_str() {
             "step" => events.push(Event::decode(step)?),
+            "redo" => match Event::decode(step)? {
+                movement @ Event::Player(engine_lite::fixed_match::Action::Move { .. }, None, _) => redo.push(movement),
+                _ => return Err(invalid("Expected a move on the redo stack").into()),
+            },
             "battle_training" if tutorial.is_none() && record.attribute("kind") == Some("campaign") =>
                 tutorial = Some(crate::tutorial::Lesson::from_checkpoint(step)?),
             _ => return Err(invalid("Unexpected saved game entry").into()),
@@ -240,6 +254,7 @@ pub(super) fn load(slot: &Slot, root: &Path) -> Result<(BoardData, Players), Box
     let (lesson, tutorial_hints) = tutorial.unzip();
     data.lesson = lesson;
     data.restore = Some(Restore {
+        redo,
         tutorial_hints,
         watch_replay: false,
         replay_roster: match fs::read(dir.join("starting-roster.cfg")) {
@@ -297,6 +312,52 @@ mod tests {
     use super::*;
     use engine_lite::{board::AttackChoice, fixed_match::Action};
     use rustnoth_gui::session::Session;
+
+    #[test]
+    fn movement_undo_restores_the_village_and_survives_a_checkpoint_with_two_redos() {
+        let temp = std::env::temp_dir().join(format!("rustnoth-move-undo-{}", std::process::id()));
+        fs::create_dir_all(temp.join("data/core/images")).unwrap();
+        let core = b"[terrain_type]\nid=flat\nstring=Gg\n[/terrain_type]\n\
+            [terrain_type]\nid=village\nstring=^Vh\naliasof=_bas\ngives_income=yes\n[/terrain_type]\n\
+            [units]\n[unit_type]\nid=Guard\nhitpoints=30\nmovement=6\n[movement_costs]\nflat=1\n[/movement_costs]\n[/unit_type]\n[/units]";
+        let source = b"[scenario]\nmap_data=\"Xv,Xv,Xv,Xv,Xv,Xv,Xv\nXv,1 Gg,Gg,Gg^Vh,Gg,2 Gg,Xv\nXv,Xv,Xv,Xv,Xv,Xv,Xv\"\n\
+            [side]\ntype=Guard\n[/side]\n[side]\ntype=Guard\n[/side]\n[/scenario]";
+        let board = BoardData::from_source(source, core, temp.clone(), temp.clone(), 9).unwrap();
+        let start = || Ok(Session::new(board.scenario.start(9, |_| unreachable!())?));
+        let mut game = start().unwrap();
+        let at = |x| Hex { x, y: 0 };
+        let step = |x,y| Action::Move { from: at(x), to: at(y) };
+        let owner = |s: &Session<'_>| s.observation().unwrap().tiles.iter()
+            .find(|tile| tile.position == at(2)).unwrap().village_owner;
+        game.apply(step(0,1)).unwrap();
+        game.apply(step(1,2)).unwrap();
+        assert_eq!(owner(&game), Some(1));
+        let recorded = game.history().to_vec();
+        assert_eq!(game.undo_move(start).unwrap(), Some(at(1)));
+        assert_eq!(owner(&game), None);
+        assert_eq!(game.undo_move(start).unwrap(), Some(at(0)));
+        assert_eq!(game.observation(), start().unwrap().observation());
+        assert!(game.history().is_empty());
+        save_with_redo(&temp, "rewound", &board, Players::HotSeat, None, game.history(),
+            game.redo_moves(), None, None, None).unwrap();
+        let (mut reopened, players) = load(&slots(&temp).unwrap()[0], &temp).unwrap();
+        let checkpoint = reopened.restore.take().unwrap();
+        let mut resumed = Session::with_players(reopened.scenario.start(9, |_| unreachable!()).unwrap(), players);
+        for event in checkpoint.events { event.apply(&mut resumed).unwrap(); }
+        resumed.restore_redo(checkpoint.redo);
+        assert_eq!(resumed.redo_move().unwrap(), Some(at(1)));
+        assert_eq!(resumed.redo_move().unwrap(), Some(at(2)));
+        assert_eq!(resumed.history(), recorded);
+        assert_eq!(owner(&resumed), Some(1));
+        assert!(resumed.redo_moves().is_empty());
+
+        game.redo_move().unwrap();
+        game.apply(step(1,0)).unwrap();
+        assert!(game.redo_moves().is_empty());
+        game.apply(Action::EndTurn).unwrap();
+        assert!(!game.can_undo_move());
+        fs::remove_dir_all(temp).unwrap();
+    }
 
     #[test]
     fn saving_an_unfinished_skirmish_as_replay_reopens_at_its_first_command() {

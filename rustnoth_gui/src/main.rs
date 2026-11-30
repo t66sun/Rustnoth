@@ -406,6 +406,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         } else {
             for event in checkpoint.events { event.apply(&mut session)?; }
         }
+        session.restore_redo(checkpoint.redo);
         if let Some(view) = session.observation() {
             if let Some(hex) = checkpoint.selected { selection.select_own(hex,view); }
             camera.update(render::board_viewport(),view,false);
@@ -463,9 +464,11 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             session.observation().and_then(|v| map_menus::next_unit(v, selection.unit())).is_some(),
             session.legal_actions(),
         );
-        if session.can_undo_tutorial_move() || data.lesson.as_ref().and_then(|lesson| lesson.undo_from(&session)).is_some() {
+        if session.can_undo_tutorial_move() || data.lesson.as_ref().and_then(|lesson| lesson.undo_from(&session)).is_some()
+            || data.lesson.is_none() && session.can_undo_move() {
             commands.push(map_menus::Command::Undo);
         }
+        if data.lesson.is_none() && !session.redo_moves().is_empty() { commands.push(map_menus::Command::Redo); }
         if session.can_show_enemy_moves() {
             commands.extend([map_menus::Command::ShowEnemyMoves, map_menus::Command::BestEnemyMoves]);
         }
@@ -590,7 +593,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             Some(map_menus::Command::ZoomIn) => camera.step_zoom(true),
             Some(map_menus::Command::ZoomOut) => camera.step_zoom(false),
             Some(map_menus::Command::ZoomDefault) => camera.toggle_default_zoom(),
-            Some(map_menus::Command::Undo) => {
+            Some(command @ (map_menus::Command::Undo | map_menus::Command::Redo)) => {
                 let restart = || -> Result<_, Box<dyn Error>> {
                     let mut route = opening_roster.as_ref()
                         .and_then(engine_lite::fixed_match::carryover::CampaignCarryover::from_replay_roster);
@@ -600,10 +603,14 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                     }, route.as_mut(), players == Players::Campaign)?;
                     Ok(Session::with_players(game, players))
                 };
-                let from = if let Some(lesson) = &mut data.lesson {
+                let from = if command == map_menus::Command::Redo {
+                    session.redo_move()?
+                } else if let Some(lesson) = &mut data.lesson {
                     lesson.undo(&mut session, restart)?
-                } else {
+                } else if session.can_undo_tutorial_move() {
                     session.undo_tutorial_move(restart)?
+                } else {
+                    session.undo_move(restart)?
                 };
                 if let Some(from) = from {
                     if data.fresh_command_seeds { session.enable_fresh_command_seeds(); }
@@ -1045,7 +1052,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 message = Some(match saved_game::directory().and_then(|base| if replay {
                     saved_game::save_replay(&base, &name, &data, players, saved_map.as_deref(), session.history(), opening_roster.as_ref())
                 } else {
-                    saved_game::save(&base, &name, &data, players, saved_map.as_deref(), session.history(), camera.checkpoint(), selection.unit(),
+                    saved_game::save_with_redo(&base, &name, &data, players, saved_map.as_deref(), session.history(), session.redo_moves(), camera.checkpoint(), selection.unit(),
                         browser.zip(opening_roster.as_ref()).map(|(b,r)| saved_game::CampaignSave::Checkpoint(b,r,session.tutorial_hint())))
                 }) {
                     Ok(()) => format!("Saved {name}"),
