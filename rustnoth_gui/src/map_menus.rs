@@ -21,6 +21,7 @@ pub(super) enum Command {
     ShowEnemyMoves,
     Recruit,
     RecruitAt(Hex),
+    DescribeTerrain(Hex),
     Describe(Hex),
     Disband,
     Recall,
@@ -38,6 +39,7 @@ impl Command {
             Self::ShowEnemyMoves => "Show Enemy Moves",
             Self::Recruit | Self::RecruitAt(_) => "Recruit",
             Self::Recall => "Recall",
+            Self::DescribeTerrain(_) => "Terrain Description",
             Self::Describe(_) => "Unit Description",
             Self::Disband => "Dismiss veteran",
             Self::Undo => "Undo",
@@ -123,6 +125,11 @@ pub(super) fn described_unit(hovered: Option<Hex>, selected: Option<Hex>,
     [hovered, selected].into_iter().flatten().find(|hex| visible(*hex))
 }
 
+pub(super) fn terrain_command(hovered: Option<Hex>, tiles: &[engine_lite::observation::ObservedTile]) -> Option<Command> {
+    let at = hovered?;
+    crate::render::terrain_for_report(tiles, at).map(|_| Command::DescribeTerrain(at))
+}
+
 pub(super) fn unit_shortcut(described: Option<Hex>, down: impl Fn(KeyCode) -> bool) -> Option<Command> {
     use KeyCode::*;
     if [LeftControl, RightControl, LeftAlt, RightAlt, LeftSuper, RightSuper].into_iter().any(&down) {
@@ -158,12 +165,18 @@ pub(super) fn available(objectives: bool, units: bool, can_cycle: bool, actions:
     commands
 }
 pub(super) fn enemy_moves_hotkey() -> bool {
+    command_hotkey(KeyCode::V)
+}
+
+pub(super) fn command_hotkey(key: KeyCode) -> bool {
     let modifier = if cfg!(target_os = "macos") {
         is_key_down(KeyCode::LeftSuper) || is_key_down(KeyCode::RightSuper)
     } else {
         is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl)
     };
-    modifier && is_key_pressed(KeyCode::V)
+    let other = if cfg!(target_os = "macos") { [KeyCode::LeftControl, KeyCode::RightControl] }
+        else { [KeyCode::LeftSuper, KeyCode::RightSuper] };
+    modifier && !other.into_iter().any(is_key_down) && is_key_pressed(key)
         && ![KeyCode::LeftShift, KeyCode::RightShift, KeyCode::LeftAlt, KeyCode::RightAlt].into_iter().any(is_key_down)
 }
 
@@ -174,7 +187,7 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
         .filter(|c| match group {
             Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::UnitList | Command::Save | Command::Quit),
             Group::Actions => matches!(c, Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::ShowEnemyMoves),
-            Group::Context => matches!(c, Command::Undo | Command::Describe(_) | Command::RecruitAt(_)),
+            Group::Context => matches!(c, Command::Undo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::RecruitAt(_)),
         })
         .collect()
 }
@@ -381,6 +394,22 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_context_menu_describes_known_terrain_at_the_reference_hex() {
+        let land = Hex { x: 3, y: 2 };
+        let fog = engine_lite::observation::ObservedTile {
+            position: land, terrain: "Gg".into(), visible: false, village_owner: None, time_color: [0; 3],
+        };
+        assert_eq!(terrain_command(Some(Hex { x: 4, y: 2 }), std::slice::from_ref(&fog)), None);
+        assert_eq!(terrain_command(None, std::slice::from_ref(&fog)), None);
+        let entry = terrain_command(Some(land), &[fog]).unwrap();
+        assert_eq!(entry, Command::DescribeTerrain(land));
+        let commands = [Command::Quit, entry, Command::Describe(land)];
+        assert_eq!(items(Group::Context, &commands), [entry, Command::Describe(land)]);
+        assert!(!items(Group::Menu, &commands).contains(&entry));
+        assert!(!items(Group::Actions, &commands).contains(&entry));
+    }
+
     #[test]
     fn window_edges_use_the_native_threshold_and_release_over_menus() {
         let mut state = State::default();

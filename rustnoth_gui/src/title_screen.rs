@@ -10,7 +10,7 @@ mod preferences;
 pub(crate) use preferences::tiled;
 mod hotkeys;
 mod help;
-pub(crate) use help::show_board_help;
+pub(crate) use help::{show_board_help, HelpTarget};
 pub(crate) mod locale;
 mod languages;
 pub(crate) use languages::window;

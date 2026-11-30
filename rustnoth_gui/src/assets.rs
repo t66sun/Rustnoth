@@ -17,6 +17,7 @@ pub struct AssetCatalog {
     units: BTreeMap<String, UnitAssets>,
     terrain: BTreeMap<String, Option<PathBuf>>,
     terrain_names: BTreeMap<String, String>,
+    terrain_types: BTreeMap<String, Node>,
     unit_heights: BTreeMap<String, i32>,
     minimap_symbols: BTreeMap<String, PathBuf>,
     aliases: Option<engine_lite::terrain_aliases::TerrainAliases>,
@@ -250,6 +251,14 @@ impl AssetCatalog {
         }).map(String::as_str)
     }
 
+    pub fn terrain_type(&self, code: &str) -> Option<&Node> {
+        self.terrain_types.get(code)
+    }
+
+    pub fn terrain_aliases(&self) -> Option<&engine_lite::terrain_aliases::TerrainAliases> {
+        self.aliases.as_ref()
+    }
+
     /// Returns an exact terrain image or the known base and overlay in draw order.
     pub fn terrain_images(&self, code: &str) -> Vec<PathBuf> {
         if let Some(Some(image)) = self.terrain.get(code) {
@@ -330,6 +339,12 @@ impl AssetCatalog {
                     if let Some(name) = display_name(node, "name") {
                         self.terrain_names.entry(code.to_owned()).or_insert_with(|| name.to_owned());
                     }
+                    self.terrain_types.entry(code.to_owned()).or_insert_with(|| Node {
+                        attributes: ["name", "editor_name", "editor_image", "symbol_image", "icon_image",
+                            "help_topic_text", "hidden", "default_base"].into_iter()
+                            .filter_map(|key| node.attributes.get(key).map(|v| (key.to_owned(), v.clone()))).collect(),
+                        children: Vec::new(),
+                    });
                     self.terrain.entry(code.to_owned()).or_insert_with(|| {
                         terrain_image(node).map(|image| Path::new("terrain").join(image))
                     });

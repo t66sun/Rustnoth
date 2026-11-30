@@ -30,7 +30,7 @@ fn property<'a>(mut record: &'a str, key: &str) -> Option<&'a str> {
     None
 }
 
-fn markup(mut input: &str) -> Vec<Span> {
+pub(super) fn markup(mut input: &str) -> Vec<Span> {
     let mut runs = Vec::new();
     while let Some(at) = input.find('<') {
         if at > 0 {
@@ -126,6 +126,17 @@ impl Book {
     pub fn insert_unit(&mut self, id: String, topic: Topic) {
         let section = self.sections.get_mut("units").unwrap_or(&mut self.root);
         if !section.topics.contains(&id) { section.topics.push(id.clone()); }
+        self.topics.insert(id, topic);
+    }
+
+    pub fn insert_terrain(&mut self, id: String, topic: Topic, groups: Vec<(String, String)>) {
+        for (group, title) in groups {
+            let parent = self.sections.get_mut("terrains_section").unwrap_or(&mut self.root);
+            if !parent.sections.contains(&group) { parent.sections.push(group.clone()); }
+            let section = self.sections.entry(group).or_default();
+            section.title = title;
+            if !section.topics.contains(&id) { section.topics.push(id.clone()); }
+        }
         self.topics.insert(id, topic);
     }
 

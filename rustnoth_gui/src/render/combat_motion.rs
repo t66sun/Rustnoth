@@ -224,7 +224,7 @@ impl Conditions<'_> {
     }
 }
 
-fn sprite(
+pub(crate) fn sprite(
     assets: &AssetCatalog,
     expression: &str,
     palette: Option<(&TeamColors, usize)>,

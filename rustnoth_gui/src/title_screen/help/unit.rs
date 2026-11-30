@@ -61,7 +61,12 @@ fn topic(root: &Path, assets: &AssetCatalog, rules: &Bundle, unit: &UnitType,
     Topic { title, spans }
 }
 
-pub(crate) async fn show_board_help(data: &BoardData, view: Option<&Observation>, selected: Option<&str>,
+pub(crate) enum HelpTarget {
+    Unit(String),
+    Terrain(String),
+}
+
+pub(crate) async fn show_board_help(data: &BoardData, view: Option<&Observation>, selected: Option<HelpTarget>,
     locale: &mut Locale) -> Result<(), Box<dyn Error>> {
     let root = &data.wesnoth_root;
     let board = crate::dialog::Backdrop::capture(FilterMode::Nearest);
@@ -78,8 +83,10 @@ pub(crate) async fn show_board_help(data: &BoardData, view: Option<&Observation>
         textures.insert(format!("unit-image:{id}"), sprite);
         book.insert_unit(format!("unit_{id}"), topic(root, &data.assets, &data.scenario, kind, locale, &terrain));
     }
+    let terrain_id = super::terrain::populate(&mut book, root, &data.assets, &terrain, locale)?;
     let current = match selected {
-        Some(id) => {
+        Some(HelpTarget::Terrain(code)) => terrain_id.get(&code).ok_or("Missing known terrain")?.clone(),
+        Some(HelpTarget::Unit(id)) => {
             let topic = format!("unit_{id}");
             if !book.topics.contains_key(&topic) { return Err(format!("Missing visible unit type {id}").into()); }
             topic
@@ -90,7 +97,7 @@ pub(crate) async fn show_board_help(data: &BoardData, view: Option<&Observation>
     let logo = load_texture(root, &locale.logo(root))?;
     let logo_shadow = load_texture(root, "images/misc/logo-bg.png")?;
     let buttons = ButtonBacking::load(root)?;
-    let page = PageArt { font: font.as_ref(), italic: italic.as_ref(), logo: &logo, logo_shadow: &logo_shadow };
+    let page = PageArt { terrain_assets: Some(&data.assets), font: font.as_ref(), italic: italic.as_ref(), logo: &logo, logo_shadow: &logo_shadow };
     next_frame().await;
     browse(root, book, current, &page, textures,
         |w, h| draw_texture_ex(board.texture(), 0., 0., WHITE, DrawTextureParams {

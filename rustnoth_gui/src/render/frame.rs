@@ -212,7 +212,7 @@ thread_local! {
     static TERRAIN_REPORT_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn terrain_for_report(tiles: &[ObservedTile], hex: Hex) -> Option<&str> {
+pub(crate) fn terrain_for_report(tiles: &[ObservedTile], hex: Hex) -> Option<&str> {
     // The observation projects known tiles in row-major order, even through shroud.
     let index = tiles.binary_search_by_key(&(hex.y, hex.x), |tile| {
         #[cfg(test)]
