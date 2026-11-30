@@ -75,6 +75,8 @@ pub struct SideConfig {
     /// One-based position in the scenario's side roster.
     pub side: usize,
     pub team_names: Vec<String>,
+    pub(crate) user_team_name: String,
+    pub(crate) hidden: bool,
     pub(crate) objectives: ScenarioObjectives,
     pub(crate) controller: SideController,
     pub(crate) objectives_changed: bool,
@@ -132,6 +134,8 @@ fn read_side(side: usize, cfg: &Node) -> SideConfig {
     SideConfig {
         side,
         team_names: names(team_names).collect(),
+        user_team_name: cfg.attribute("user_team_name").unwrap_or_default().into(),
+        hidden: bool_attribute(cfg, "hidden", false),
         objectives: ScenarioObjectives::default(),
         controller: cfg.attribute("controller").and_then(SideController::from_wml).unwrap_or(SideController::Ai),
         objectives_changed: false,

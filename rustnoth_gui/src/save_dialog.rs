@@ -9,7 +9,16 @@ pub fn save_pressed() -> bool {
 
 use crate::dialog::Skin;
 
-pub(super) async fn name(root: &Path, default_name: &str) -> Option<String> {
+pub(super) fn replay_name(title: &str, replay: &str) -> String {
+    let mut name = format!("{title} {replay}");
+    if let Some(date) = crate::desktop::local_date(std::time::SystemTime::now()) {
+        name.push_str(&format!(" {:04}{:02}{:02}-{:02}{:02}{:02}", date.tm_year + 1900,
+            date.tm_mon + 1, date.tm_mday, date.tm_hour, date.tm_min, date.tm_sec));
+    }
+    name
+}
+
+pub(super) async fn name(root: &Path, title: &str, default_name: &str) -> Option<String> {
     let background = dialog::Backdrop::capture(FilterMode::Linear);
     // Consume the menu click after retaining this frame of the completed board.
     next_frame().await;
@@ -18,7 +27,7 @@ pub(super) async fn name(root: &Path, default_name: &str) -> Option<String> {
     let mut replace = true;
     while get_char_pressed().is_some() {}
     let answer = loop {
-        let (r, p) = skin.frame("Save Game", 500.0, 188.0, background.texture());
+        let (r, p) = skin.frame(title, 500.0, 188.0, background.texture());
         let input = Rect::new(r.x + 92.0, r.y + 63.0, r.w - 110.0, 33.0);
         dialog::text(
             skin.font.as_ref(),

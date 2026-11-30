@@ -35,8 +35,28 @@ impl BattleDialogs {
 
     pub fn displayed_shortcuts(&self) -> impl Iterator<Item = (&'static str, String)> + '_ {
         self.bindings.as_ref().ok().into_iter().flat_map(|keys| {
-            hotkeys::ACTIONS.iter().enumerate().map(|(index, &(_, id, _))| (id, keys.display(index)))
+            hotkeys::ACTIONS.iter().enumerate().map(|(index, &(_, id, _))| {
+                let mut shortcut = keys.display(index);
+                if cfg!(windows) && id == "quit-to-desktop" && !shortcut.split(", ").any(|key| key == "Alt+F4") {
+                    if !shortcut.is_empty() { shortcut.push_str(", "); }
+                    shortcut.push_str("Alt+F4");
+                }
+                (id, shortcut)
+            })
         })
+    }
+
+    pub fn quit_shortcut(&self) -> Option<crate::quit::Destination> {
+        Self::bound_quit(self.bindings.as_ref().ok()?, &hotkeys::pressed()?)
+    }
+
+    fn bound_quit(keys: &hotkeys::Bindings, pressed: &str) -> Option<crate::quit::Destination> {
+        use crate::quit::Destination;
+        if keys.shortcut(pressed, &[Command::Quit]) == Some(Command::Quit) {
+            Some(Destination::Desktop)
+        } else if pressed == if cfg!(target_os = "macos") { "Cmd+W" } else { "Ctrl+W" } {
+            Some(Destination::Title)
+        } else { None }
     }
 
     fn bound_dialog(keys: &hotkeys::Bindings, pressed: &str) -> Option<BattleDialog> {
@@ -78,6 +98,17 @@ impl BattleDialogs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quit_shortcuts_distinguish_the_title_screen_from_the_desktop() {
+        use crate::quit::Destination;
+        let keys = hotkeys::Bindings::native("[hotkey]\ncommand=quit-to-desktop\nkey=q\nctrl=yes\n[/hotkey]", Default::default());
+        let close_game = if cfg!(target_os = "macos") { "Cmd+W" } else { "Ctrl+W" };
+        assert_eq!(BattleDialogs::bound_quit(&keys, close_game), Some(Destination::Title));
+        assert_eq!(BattleDialogs::bound_quit(&keys, "Ctrl+Q"), Some(Destination::Desktop));
+        assert_eq!(BattleDialogs::bound_quit(&keys, "W"), None);
+        assert_eq!(BattleDialogs::bound_quit(&keys, "Ctrl+Shift+Q"), None);
+    }
 
     #[test]
     fn battle_shortcuts_follow_bindings_only_for_shared_dialogs() {

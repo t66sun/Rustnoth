@@ -179,7 +179,7 @@ pub struct BoardArt {
     linger: Option<Texture2D>,
     pub(super) linger_color: Option<[i32; 3]>,
     cover: CoverTiles,
-    team_colors: Option<TeamColors>,
+    pub(super) team_colors: Option<TeamColors>,
     pub(super) font: Option<Font>,
     dialogue_font: Option<Font>,
     tutorial_hint: tutorial_hint::Art,
@@ -629,6 +629,15 @@ fn draw_cover(layout: &BoardLayout, art: &BoardArt, viewport: Viewport) {
 }
 
 impl BoardArt {
+    #[cfg(windows)]
+    pub(super) fn label_font(&self) -> Option<&crate::title_screen::tip_pango::Text> {
+        self.dialogue_text.renderer()
+    }
+
+    pub(super) fn label_side_color(&self, side: usize) -> Color {
+        side_color(self.team_colors.as_ref(), side)
+    }
+
     pub(crate) fn draw_map_label(&self, layout: &BoardLayout, hex: Hex, label: &str, highlight: bool, visible_in_fog: bool) {
         if self.cover.cells.iter().any(|(at, cover)| *at == hex && (*cover == Cover::Shroud || !visible_in_fog)) { return; }
         let view = board_viewport();
