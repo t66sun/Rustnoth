@@ -26,6 +26,16 @@ pub struct WeaponReport {
 }
 
 impl FixedMatch<'_> {
+    /// The editable name of an owned unit under the current player's pointer.
+    pub fn renamable_name(&self, side: usize, position: Hex) -> Option<&str> {
+        let unit = self.scenario.board.unit_at(position)?;
+        unit.renamable_by(side).then(|| unit.display_name.as_deref().unwrap_or(""))
+    }
+
+    pub fn rename_unit(&mut self, side: usize, position: Hex, name: &str) -> bool {
+        self.scenario.board.rename_unit(side, position, name)
+    }
+
     /// Which own units still count for a yellow/green end-turn prompt in this view.
     /// Native unit_can_move counts adjacent affordable terrain even when occupied.
     pub fn has_unused_unit(&self, view: &crate::observation::Observation, unmoved_only: bool) -> bool {

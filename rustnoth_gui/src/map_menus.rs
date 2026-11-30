@@ -19,6 +19,7 @@ pub(super) enum Command {
     Dialog(BattleDialog),
     Save,
     SaveReplay,
+    SaveMap,
     Quit,
     QuitDesktop,
     NextUnit,
@@ -30,16 +31,21 @@ pub(super) enum Command {
     MovePlanDown,
     ShowEnemyMoves,
     BestEnemyMoves,
+    DelayShroud(bool),
+    UpdateShroud,
+    LabelSettings,
     Recruit,
     RecruitAt(Hex),
     RecallAt(Hex),
     DescribeTerrain(Hex),
     Describe(Hex),
+    Rename(Hex),
     SetLabel(Hex),
     ClearLabels,
     Disband,
     Recall,
     Undo,
+    Redo,
     ZoomIn,
     ZoomOut,
     ZoomDefault,
@@ -55,6 +61,7 @@ impl Command {
             Self::StatusTable => ("statustable", "Status Table"),
             Self::Save => ("save", "Save Game"),
             Self::SaveReplay => ("savereplay", "Save Replay"),
+            Self::SaveMap => ("savemap", "Save Map"),
             Self::Quit => ("quit", "Quit to Menu"),
             Self::QuitDesktop => ("quit-to-desktop", "Quit to Desktop"),
             Self::NextUnit => ("cycle", "Next Unit"),
@@ -66,11 +73,16 @@ impl Command {
             Self::MovePlanDown => ("wbbumpdownaction", "whiteboard^Move Action Down"),
             Self::ShowEnemyMoves => ("showenemymoves", "Show Enemy Moves"),
             Self::BestEnemyMoves => ("bestenemymoves", "Best Possible Enemy Moves"),
+            Self::DelayShroud(_) => ("delayshroud", "Delay Shroud Updates"),
+            Self::UpdateShroud => ("updateshroud", "Update Shroud Now"),
+            Self::LabelSettings => ("label_settings", "Show/Hide Labels"),
             Self::Recruit | Self::RecruitAt(_) => ("recruit", "Recruit"),
             Self::Recall | Self::RecallAt(_) => ("recall", "Recall"),
             Self::Describe(_) => ("describeunit", "Unit Type Description"),
+            Self::Rename(_) => ("renameunit", "Rename Unit"),
             Self::Disband => ("", "Dismiss veteran"),
             Self::Undo => ("undo", "Undo"),
+            Self::Redo => ("redo", "Redo"),
             Self::Dialog(dialog) => (match dialog {
                 BattleDialog::Achievements => "achievements",
                 BattleDialog::Preferences => "preferences",
@@ -157,6 +169,13 @@ pub(super) fn castle_commands(commands: &mut Vec<Command>, target: Hex, actions:
     }
 }
 
+pub(super) fn empty_recall_commands(commands: &mut Vec<Command>, target: Option<Hex>, sites: &std::collections::BTreeSet<Hex>) {
+    commands.push(Command::Recall);
+    if let Some(at) = target.filter(|at| sites.contains(at)) {
+        commands.push(Command::RecallAt(at));
+    }
+}
+
 // menu_handler::current_unit prefers the visible unit beneath the pointer.
 pub(super) fn described_unit(hovered: Option<Hex>, selected: Option<Hex>,
     visible: impl Fn(Hex) -> bool) -> Option<Hex> {
@@ -191,6 +210,7 @@ pub(super) fn available(objectives: bool, units: bool, can_cycle: bool, actions:
         Command::Dialog(BattleDialog::Load),
         Command::Save,
         Command::SaveReplay,
+        Command::SaveMap,
         Command::Dialog(BattleDialog::Preferences),
         Command::Dialog(BattleDialog::Help),
         Command::Quit,
@@ -244,7 +264,7 @@ pub(super) fn order_shortcut(commands: &[Command], pressed: impl Fn(KeyCode) -> 
     let cmd = down(LeftSuper) || down(RightSuper);
     let alt = down(LeftAlt) || down(RightAlt);
     let shift = down(LeftShift) || down(RightShift);
-    let recruit_mod = if cfg!(target_os = "macos") { cmd && !ctrl } else { ctrl && !cmd };
+    let command_mod = if cfg!(target_os = "macos") { cmd && !ctrl } else { ctrl && !cmd };
     let plain = !shift && !alt && !ctrl && !cmd;
     let order = if plain && pressed(P) {
         *commands.iter().find(|c| matches!(c, Command::Planning(_)))?
@@ -258,9 +278,17 @@ pub(super) fn order_shortcut(commands: &[Command], pressed: impl Fn(KeyCode) -> 
         Command::MovePlanUp
     } else if plain && pressed(PageDown) {
         Command::MovePlanDown
+    } else if shift && !alt && !ctrl && !cmd && pressed(S) {
+        Command::UpdateShroud
     } else if plain && pressed(N) {
         Command::NextUnit
-    } else if !shift && !alt && recruit_mod && pressed(R) {
+    } else if !shift && !alt && !ctrl && !cmd && pressed(U) {
+        Command::Undo
+    } else if !shift && !alt && !ctrl && !cmd && pressed(R) {
+        Command::Redo
+    } else if !shift && !alt && command_mod && pressed(N) {
+        return commands.iter().copied().find(|c| matches!(c, Command::Rename(_)));
+    } else if !shift && !alt && command_mod && pressed(R) {
         Command::Recruit
     } else if !shift && alt && !ctrl && !cmd && pressed(S) {
         Command::StatusTable
@@ -277,25 +305,27 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
         .iter()
         .copied()
         .filter(|c| match group {
-            Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::StatusTable | Command::UnitList | Command::Save | Command::SaveReplay | Command::Quit | Command::QuitDesktop),
-            Group::Actions => matches!(c, Command::Planning(_) | Command::ExecutePlan | Command::ExecuteAllPlans | Command::DeletePlan | Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::ShowEnemyMoves | Command::BestEnemyMoves),
-            Group::Context => matches!(c, Command::ExecutePlan | Command::DeletePlan | Command::MovePlanUp | Command::MovePlanDown | Command::Undo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::RecruitAt(_) | Command::RecallAt(_) | Command::SetLabel(_) | Command::ClearLabels),
+            Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::StatusTable | Command::UnitList | Command::Save | Command::SaveReplay | Command::SaveMap | Command::Quit | Command::QuitDesktop),
+            Group::Actions => matches!(c, Command::Planning(_) | Command::ExecutePlan | Command::ExecuteAllPlans | Command::DeletePlan | Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::Redo | Command::ShowEnemyMoves | Command::BestEnemyMoves | Command::DelayShroud(_) | Command::UpdateShroud | Command::LabelSettings),
+            Group::Context => matches!(c, Command::ExecutePlan | Command::DeletePlan | Command::MovePlanUp | Command::MovePlanDown | Command::Undo | Command::Redo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::Rename(_) | Command::RecruitAt(_) | Command::RecallAt(_) | Command::SetLabel(_) | Command::ClearLabels),
         })
         .collect();
     if group == Group::Context {
         entries.extend(Command::ZOOM);
         entries.sort_by_key(|c| match c {
-            Command::RecruitAt(_) => 0, Command::RecallAt(_) => 1, Command::Undo => 2,
+            Command::RecruitAt(_) => 0, Command::RecallAt(_) => 1, Command::Undo | Command::Redo => 2,
             Command::ExecutePlan => 3, Command::DeletePlan => 4,
             Command::MovePlanUp => 5, Command::MovePlanDown => 6,
             Command::DescribeTerrain(_) => 7, Command::Describe(_) => 8,
-            Command::SetLabel(_) => 10, Command::ClearLabels => 11, _ => 9,
+            Command::Rename(_) => 9, Command::SetLabel(_) => 11, Command::ClearLabels => 12, _ => 10,
         });
+        entries.extend(commands.iter().copied().filter(|c| matches!(c, Command::DelayShroud(_) | Command::UpdateShroud)));
     } else if group == Group::Actions {
         entries.sort_by_key(|c| match c {
-            Command::Undo => 0, Command::ExecuteAllPlans => 1, Command::ExecutePlan => 2,
+            Command::Undo | Command::Redo => 0, Command::ExecuteAllPlans => 1, Command::ExecutePlan => 2,
             Command::DeletePlan => 3, Command::Planning(_) => 4, Command::NextUnit => 5,
-            Command::Recruit => 6, Command::Recall => 7, _ => 8,
+            Command::Recruit => 6, Command::Recall => 7, Command::DelayShroud(_) => 9,
+            Command::UpdateShroud => 10, Command::LabelSettings => 11, _ => 8,
         });
     }
     entries
@@ -367,12 +397,6 @@ impl State {
                 self.reset_focus(pointer);
                 self.context_target = pointer;
                 return Response { handled: true, command: None };
-            }
-            if commands.contains(&Command::Undo) && is_key_pressed(KeyCode::U) && ![
-                KeyCode::LeftAlt, KeyCode::RightAlt, KeyCode::LeftControl, KeyCode::RightControl,
-                KeyCode::LeftShift, KeyCode::RightShift, KeyCode::LeftSuper, KeyCode::RightSuper,
-            ].into_iter().any(is_key_down) {
-                return Response { handled: true, command: Some(Command::Undo) };
             }
         }
         if click {
@@ -458,6 +482,14 @@ impl State {
 mod tests {
     use super::*;
     #[test]
+    fn show_hide_labels_follows_enemy_moves_in_actions_only() {
+        let commands = [Command::LabelSettings, Command::ShowEnemyMoves];
+        assert_eq!(items(Group::Actions, &commands), [Command::ShowEnemyMoves, Command::LabelSettings]);
+        assert!(!items(Group::Context, &commands).contains(&Command::LabelSettings));
+        assert!(!items(Group::Menu, &commands).contains(&Command::LabelSettings));
+        assert_eq!(Command::LabelSettings.metadata(), ("label_settings", "Show/Hide Labels"));
+    }
+    #[test]
     fn the_context_menu_describes_known_terrain_at_the_reference_hex() {
         let land = Hex { x: 3, y: 2 };
         let fog = engine_lite::observation::ObservedTile {
@@ -471,6 +503,41 @@ mod tests {
         assert_eq!(items(Group::Context, &commands), [entry, Command::Describe(land), Command::ZoomIn, Command::ZoomOut, Command::ZoomDefault]);
         assert!(!items(Group::Menu, &commands).contains(&entry));
         assert!(!items(Group::Actions, &commands).contains(&entry));
+    }
+
+    #[test]
+    fn rename_unit_uses_the_available_context_target_and_exact_modifier() {
+        use KeyCode::*;
+        let at = Hex { x: 1, y: 2 };
+        let rename = Command::Rename(at);
+        let commands = [Command::SetLabel(at), rename, Command::Describe(at), Command::NextUnit];
+        let chord = |rows: &[Command], mods: &[KeyCode]| order_shortcut(rows, |key| key == N, |key| mods.contains(&key));
+        let system = if cfg!(target_os = "macos") { LeftSuper } else { LeftControl };
+        assert_eq!(chord(&commands, &[system]), Some(rename));
+        assert_eq!(chord(&commands, &[]), Some(Command::NextUnit));
+        assert_eq!(chord(&commands, &[system, LeftShift]), None);
+        assert_eq!(chord(&commands[2..], &[system]), None);
+        assert_eq!(items(Group::Context, &commands), [
+            Command::Describe(at), rename, Command::ZoomIn, Command::ZoomOut, Command::ZoomDefault, Command::SetLabel(at),
+        ]);
+        assert!(!items(Group::Actions, &commands).contains(&rename));
+    }
+
+    #[test]
+    fn delayed_shroud_uses_both_native_menu_positions_and_shift_s() {
+        let delay = Command::DelayShroud(true);
+        let commands = [Command::UpdateShroud, delay, Command::ShowEnemyMoves];
+        assert_eq!(items(Group::Actions, &commands), [Command::ShowEnemyMoves, delay, Command::UpdateShroud]);
+        let mut context = Command::ZOOM.to_vec();
+        context.extend([delay, Command::UpdateShroud]);
+        assert_eq!(items(Group::Context, &[delay, Command::UpdateShroud]), context);
+        assert!(items(Group::Menu, &commands).is_empty());
+        let shortcut = |commands: &[Command], mods: &[KeyCode]| {
+            order_shortcut(commands, |k| k == KeyCode::S, |k| mods.contains(&k))
+        };
+        assert_eq!(shortcut(&commands, &[KeyCode::LeftShift]), Some(Command::UpdateShroud));
+        assert_eq!(shortcut(&commands, &[KeyCode::RightShift, KeyCode::LeftControl]), None);
+        assert_eq!(shortcut(&[Command::DelayShroud(false)], &[KeyCode::LeftShift]), None);
     }
 
     #[test]
@@ -578,6 +645,18 @@ mod tests {
         assert_eq!(at(Hex { x: 1, y: 1 }), [Command::ZoomIn, Command::ZoomOut, Command::ZoomDefault]);
     }
     #[test]
+    fn empty_reserves_still_offer_recall_in_actions_and_on_the_recruiting_castle() {
+        let keep = Hex { x: 0, y: 0 };
+        let sites = [keep].into_iter().collect();
+        for (at, on_castle) in [(keep, true), (Hex { x: 2, y: 2 }, false)] {
+            let mut commands = Vec::new();
+            empty_recall_commands(&mut commands, Some(at), &sites);
+            assert_eq!(items(Group::Actions, &commands), [Command::Recall]);
+            assert_eq!(items(Group::Context, &commands).contains(&Command::RecallAt(at)), on_castle);
+            assert_eq!(order_shortcut(&commands, |k| k == KeyCode::R, |k| k == KeyCode::LeftAlt), Some(Command::Recall));
+        }
+    }
+    #[test]
     fn empty_terrain_offers_zoom_and_tutorial_undo_precedes_it_when_available() {
         let commands = [Command::Quit, Command::NextUnit, Command::Undo];
         let zoom = [Command::ZoomIn, Command::ZoomOut, Command::ZoomDefault];
@@ -587,6 +666,18 @@ mod tests {
         ]);
         let state = State { context_target: vec2(100., 200.), ..Default::default() };
         assert_eq!(state.anchor(Group::Context, geometry(1024., 768.).0, 1.), vec2(100., 200.));
+    }
+
+    #[test]
+    fn movement_undo_and_redo_follow_native_menu_order_and_unmodified_keys() {
+        let commands = [Command::NextUnit, Command::Undo, Command::Redo];
+        assert_eq!(items(Group::Actions, &commands), [Command::Undo, Command::Redo, Command::NextUnit]);
+        assert_eq!(&items(Group::Context, &commands)[..2], &[Command::Undo, Command::Redo]);
+        for (key, command) in [(KeyCode::U, Command::Undo), (KeyCode::R, Command::Redo)] {
+            assert_eq!(order_shortcut(&commands, |k| k == key, |_| false), Some(command));
+            assert_eq!(order_shortcut(&commands, |k| k == key, |k| k == KeyCode::LeftShift), None);
+            assert_eq!(order_shortcut(&[], |k| k == key, |_| false), None);
+        }
     }
     #[test]
     fn releasing_a_deselection_or_sidebar_click_does_not_open_the_context_menu() {
@@ -604,9 +695,9 @@ mod tests {
         use BattleDialog::*;
         use Command::*;
         assert_eq!(items(Group::Menu, &available(true, true, true, &[])),
-            [Objectives, Dialog(Achievements), StatusTable, UnitList, Dialog(Load), Save, SaveReplay, Dialog(Preferences), Dialog(Help), Quit, QuitDesktop]);
+            [Objectives, Dialog(Achievements), StatusTable, UnitList, Dialog(Load), Save, SaveReplay, SaveMap, Dialog(Preferences), Dialog(Help), Quit, QuitDesktop]);
         assert_eq!(items(Group::Menu, &available(false, false, false, &[])),
-            [Dialog(Achievements), StatusTable, Dialog(Load), Save, SaveReplay, Dialog(Preferences), Dialog(Help), Quit, QuitDesktop]);
+            [Dialog(Achievements), StatusTable, Dialog(Load), Save, SaveReplay, SaveMap, Dialog(Preferences), Dialog(Help), Quit, QuitDesktop]);
         assert_eq!(order_shortcut(&[StatusTable], |key| key == KeyCode::S, |key| key == KeyCode::LeftAlt), Some(StatusTable));
     }
 

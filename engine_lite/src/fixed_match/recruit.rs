@@ -5,6 +5,24 @@ use crate::{board::UnitState, hex::Hex, recruit_hexes};
 use super::{Action, FixedMatch, MatchError, supports_unit};
 
 impl FixedMatch<'_> {
+    /// With an empty reserve, Wesnoth still offers Recall on the player's recruiting castles.
+    pub fn empty_recall_sites(&self, view: &crate::observation::Observation) -> Option<BTreeSet<Hex>> {
+        if !matches!(self.state, super::MatchState::Playing(turn) if turn.side == view.side)
+            || !self.scenario.board.recall_roster(view.side).is_empty() { return None; }
+        let occupied: BTreeSet<_> = view.units.iter().map(|unit| unit.position).collect();
+        let known = |at| matches!(self.visibility_at(view.side, at),
+            Some(crate::visibility::HexVisibility::Visible | crate::visibility::HexVisibility::Fogged));
+        let mut sites = BTreeSet::new();
+        for leader in view.units.iter().filter(|u| u.side == view.side && u.can_recruit) {
+            let tiles = self.leader_castle(leader.position, known, |at| occupied.contains(&at));
+            if !tiles.is_empty() {
+                sites.insert(leader.position);
+                sites.extend(tiles);
+            }
+        }
+        Some(sites)
+    }
+
     pub(super) fn recall_by_event(&mut self, filter: &crate::scenario_events::UnitFilter) -> Result<(), MatchError> {
         let Some((side, at, leader)) = self.scenario.board.recall_event_unit(filter, |kind, terrain|
             self.rules.walking_cost(kind, terrain).is_some()) else { return Ok(()) };
@@ -516,6 +534,9 @@ Xv,Xv,Xv,Xv,Xv,Xv,Xv"
         };
         let recruit = |to| Action::Recruit { unit_type: "Guard".into(), to };
         let empty_castle = candidates(&game, true, false);
+        let view = game.observation_for(1).unwrap();
+        assert_eq!(game.empty_recall_sites(&view).unwrap(),
+            [Hex { x: 0, y: 0 }, bridge, fogged].into_iter().collect());
         assert_eq!(empty_castle, [recruit(bridge), recruit(fogged)]);
         assert!(candidates(&game, false, false).is_empty());
 

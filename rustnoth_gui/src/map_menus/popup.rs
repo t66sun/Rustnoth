@@ -107,7 +107,7 @@ pub(in crate) struct Art {
     background: Option<Texture2D>,
     focus: Option<Texture2D>,
     default_zoom_icon: Option<Texture2D>,
-    planning_checks: [Option<Texture2D>; 2],
+    checkbox: [Option<Texture2D>; 2],
     bindings: HashMap<String, String>,
     entries: HashMap<&'static str, Entry>,
 }
@@ -141,9 +141,9 @@ impl Art {
         let background = texture("menu-background.png");
         let focus = texture("selection-background.png");
         let default_zoom_icon = crate::render::load_texture(&images.join("icons/action/zoomdefault_25-pressed.png"), None);
-        let planning_checks = ["checkbox", "checkbox-pressed"].map(|name|
-            crate::render::load_texture(&images.join(format!("buttons/{name}.png")), None));
-        Self { root: images, fonts, button_text, buttons, background, default_zoom_icon, planning_checks,
+        let checkbox = ["checkbox.png", "checkbox-pressed.png"]
+            .map(|name| crate::render::load_greyscale(&images.join("buttons").join(name)));
+        Self { root: images, fonts, button_text, buttons, background, default_zoom_icon, checkbox,
             focus, entries: HashMap::new(),
             bindings: bindings(&fs::read_to_string(root.join("data/core/hotkeys.cfg")).unwrap_or_default()) }
     }
@@ -172,7 +172,8 @@ impl Art {
         let mut cols = Metrics::default();
         for cmd in commands {
             let item = &self.entries[cmd.metadata().0];
-            if item.icon.is_some() || matches!(cmd, Command::Planning(_)) { cols.icon = 18.; }
+            if matches!(cmd, Command::Planning(_) | Command::DelayShroud(_)) { cols.icon = 20.; }
+            else if item.icon.is_some() { cols.icon = cols.icon.max(18.); }
             cols.name = cols.name.max(item.name.size.x);
             cols.shortcut = cols.shortcut.max(item.shortcut.size.x);
             cols.text_height = cols.text_height.max(item.name.size.y).max(item.shortcut.size.y);
@@ -218,9 +219,9 @@ impl Art {
             }
             let item = &self.entries[cmd.metadata().0];
             let icon = if *cmd == Command::ZoomDefault && default_zoom { self.default_zoom_icon.as_ref() } else { None };
-            if let Command::Planning(on) = cmd {
-                if let Some(check) = &self.planning_checks[usize::from(*on)] {
-                    blit(check, Rect::new(r.x+5.*s, (r.center().y-9.*s).floor(), 18.*s, 18.*s));
+            if let Command::Planning(checked) | Command::DelayShroud(checked) = cmd {
+                if let Some(tex) = &self.checkbox[usize::from(*checked)] {
+                    blit(tex, Rect::new(r.x+5.*s, (r.center().y-9.*s).floor(), tex.width()*s, tex.height()*s));
                 }
             } else if let Some(icon) = icon.or(item.icon.as_ref()) {
                 draw_texture_ex(icon, r.x+5.*s, (r.center().y-9.*s).floor(), WHITE, DrawTextureParams {
