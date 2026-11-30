@@ -151,10 +151,16 @@ y=$y1
     let map = MAP.replace("Peasant", "Orcish Grunt").replace("fog=yes", "fog=no");
     let bundle = Bundle::parse(format!("{map}{event}").as_bytes()).unwrap();
     let mut game = Session::new(bundle.start(27, |_| unreachable!()).unwrap());
+    let from = Hex { x: 0, y: 0 };
+    game.apply(Action::Move { from, to: Hex { x: 1, y: 0 } }).unwrap();
+    game.undo_move(|| Ok(Session::new(bundle.start(27, |_| unreachable!())?))).unwrap();
+    assert_eq!(game.redo_moves().len(), 1);
     for x in [1, 2] {
         let at = Hex { x, y: 0 };
         assert_eq!(game.scenario_menu(at)[0].2.text, "spawn a unit");
         game.activate_scenario_menu(at, "test2").unwrap();
+        assert!(game.redo_moves().is_empty());
+        assert!(!game.can_undo_move());
         assert!(game.scenario_menu(at).is_empty());
         assert_eq!(game.activate_scenario_menu(at, "test2"), Err(MatchError::ActionUnavailable));
         assert!(game.observation().unwrap().units.iter().any(|u| u.position == at && u.side == 2 && u.type_id == "Orcish Grunt"));

@@ -411,6 +411,8 @@ impl<'rules> Session<'rules> {
         }
         self.game.execute_scenario_menu(id, at)?;
         self.history.push(crate::save_replay::Event::ScenarioMenu(at, id.into()));
+        self.redo = Default::default();
+        self.tutorial_undo = None;
         self.refresh();
         Ok(())
     }
