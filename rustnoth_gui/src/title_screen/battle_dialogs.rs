@@ -6,12 +6,13 @@ use macroquad::prelude::*;
 use std::{error::Error, io, path::Path};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BattleDialog { Achievements, Preferences, Help }
+pub(crate) enum BattleDialog { Achievements, Load, Preferences, Help }
 
 impl BattleDialog {
     pub fn label(self) -> &'static str {
         match self {
             Self::Achievements => Command::Achievements.label(),
+            Self::Load => "Load Game",
             Self::Preferences => Command::Preferences.label(),
             Self::Help => Command::Help.label(),
         }
@@ -39,8 +40,9 @@ impl BattleDialogs {
     }
 
     fn bound_dialog(keys: &hotkeys::Bindings, pressed: &str) -> Option<BattleDialog> {
-        match keys.shortcut(pressed, &[Command::Achievements, Command::Preferences, Command::Help])? {
+        match keys.shortcut(pressed, &[Command::Achievements, Command::Load, Command::Preferences, Command::Help])? {
             Command::Achievements => Some(BattleDialog::Achievements),
+            Command::Load => Some(BattleDialog::Load),
             Command::Preferences => Some(BattleDialog::Preferences),
             Command::Help => Some(BattleDialog::Help),
             _ => None,
@@ -48,9 +50,10 @@ impl BattleDialogs {
     }
 
     pub async fn show(&mut self, dialog: BattleDialog, data: &BoardData, view: Option<&Observation>,
-        locale: &mut Locale) -> Result<(), Box<dyn Error>> {
+        locale: &mut Locale) -> Result<Option<crate::LoadedGame>, Box<dyn Error>> {
         if dialog == BattleDialog::Help {
-            return super::show_board_help(data, view, None, locale).await;
+            super::show_board_help(data, view, None, locale).await?;
+            return Ok(None);
         }
         let root = &data.wesnoth_root;
         let board = Backdrop::capture(FilterMode::Nearest);
@@ -60,13 +63,15 @@ impl BattleDialogs {
         let art = DialogArt::load(root, Locale::load(root, locale.selected.clone())?)?;
         next_frame().await;
         match dialog {
-            BattleDialog::Achievements => achievements::show(root, &art, behind).await,
+            BattleDialog::Achievements => achievements::show(root, &art, behind).await?,
+            BattleDialog::Load => return super::load_game::choose(root, &art, behind).await,
             BattleDialog::Preferences => {
                 let keys = self.bindings.as_mut().map_err(|error| error.to_string())?;
-                preferences::show(root, &art, keys, behind).await
+                preferences::show(root, &art, keys, behind).await?;
             }
             BattleDialog::Help => unreachable!(),
         }
+        Ok(None)
     }
 }
 
@@ -82,5 +87,12 @@ mod tests {
         assert_eq!(BattleDialogs::bound_dialog(&bindings, "Ctrl+P"), Some(BattleDialog::Preferences));
         assert_eq!(BattleDialogs::bound_dialog(&bindings, "P"), None);
         assert_eq!(BattleDialogs::bound_dialog(&bindings, "L"), None);
+    }
+
+    #[test]
+    fn battle_load_game_uses_the_configured_load_chord() {
+        let bindings = hotkeys::Bindings::native("[hotkey]\ncommand=load\nkey=o\nctrl=yes\n[/hotkey]", Default::default());
+        assert_eq!(BattleDialogs::bound_dialog(&bindings, "Ctrl+O"), Some(BattleDialog::Load));
+        assert_eq!(BattleDialogs::bound_dialog(&bindings, "O"), None);
     }
 }

@@ -1,7 +1,7 @@
 mod atlas;
 mod frame;
 mod tutorial_print;
-pub(crate) use frame::StatusBox;
+pub(crate) use frame::{StatusBox, terrain_for_report};
 pub(crate) mod minimap;
 pub(crate) use minimap::save::save_preview;
 mod lighting;

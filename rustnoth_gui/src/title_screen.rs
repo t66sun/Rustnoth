@@ -11,7 +11,7 @@ pub(crate) use preferences::tiled;
 mod hotkeys;
 pub(crate) use hotkeys::native_bindings;
 mod help;
-pub(crate) use help::show_board_help;
+pub(crate) use help::{show_board_help, HelpTarget};
 pub(crate) mod locale;
 mod languages;
 pub(crate) use languages::window;
@@ -220,7 +220,12 @@ impl TitleScreen {
                 }
                 Some(Command::Load) => {
                     next_frame().await;
-                    error = load_game::show(&self.root, &art, draw_title).await.err().map(|cause| cause.to_string());
+                    let result = match load_game::choose(&self.root, &art, draw_title).await {
+                        Ok(Some((board, players))) => crate::show_board(*board, players, None).await,
+                        Ok(None) => Ok(()),
+                        Err(error) => Err(error),
+                    };
+                    error = result.err().map(|cause| cause.to_string());
                     bindings = hotkeys::Bindings::load(&self.root)?;
                 }
                 Some(Command::Achievements) => {

@@ -11,7 +11,7 @@ use engine_lite::{campaign, fixed_match::carryover::CampaignCarryover, wml, wml_
 use macroquad::prelude::{next_frame, set_default_camera};
 use rustnoth_gui::session::Players;
 
-use crate::{BoardData, dialog::ListAction, read_file, play_board};
+use crate::{BoardData, dialog::ListAction, read_file, show_board};
 
 pub(super) struct Browser {
     campaign: wml::Node,
@@ -125,7 +125,7 @@ impl Browser {
     async fn play_from(&self, id: String) -> Result<(), Box<dyn Error>> {
         let mut route = CampaignCarryover::default();
         let board = self.board(&id, &mut route)?;
-        self.play_route(board, route, Players::Campaign).await
+        show_board(board, Players::Campaign, Some((self, route))).await
     }
 
     pub(super) async fn play_tutorial(mut self, mode: CombatMode, modifications: &[wml::Node]) -> Result<(), Box<dyn Error>> {
@@ -142,15 +142,7 @@ impl Browser {
         let mut route = CampaignCarryover::default();
         let mut board = self.board(crate::tutorial::FIRST_SCENARIO, &mut route)?;
         board.lesson = Some(lesson);
-        self.play_route(board, route, Players::Campaign).await
-    }
-
-    pub(super) async fn play_route(&self, mut board: BoardData, mut route: CampaignCarryover, players: Players) -> Result<(), Box<dyn Error>> {
-        loop {
-            let Some(next) = play_board(board, players, Some((self, &mut route))).await? else { return Ok(()) };
-            board = self.board(&next, &mut route)?;
-            next_frame().await;
-        }
+        show_board(board, Players::Campaign, Some((&self, route))).await
     }
 
     pub(super) async fn run(self) -> Result<(), Box<dyn Error>> {
