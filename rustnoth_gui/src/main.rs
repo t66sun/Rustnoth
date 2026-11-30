@@ -408,7 +408,8 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
     let mut end_report_shown = false;
     // Replay playback returns above. Read the award from the original scenario.
     let mut tutorial_award = data.lesson.as_ref().and_then(|lesson| lesson.victory_award).or(data.tutorial_award);
-    let top_art = map_menus::Art::new(&data.wesnoth_root);
+    let mut top_art = map_menus::Art::new(&data.wesnoth_root, &locale, art.font.as_ref());
+    top_art.update_shortcuts(battle_dialogs.displayed_shortcuts());
     let mut top_menu = map_menus::State::default();
     // Combat plays after the action is committed. Keep the controls the viewer
     // last saw until the final strike or a skip returns to the updated board.
@@ -445,15 +446,23 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         let described = session.observation().and_then(|view| {
             map_menus::described_unit(hovered, selection.unit(), |at| view.units.iter().any(|u| u.position == at))
         });
-        if let Some(at) = described.filter(|_| menu.is_none()) {
-            if data.lesson.is_some() && let Some(target) = hovered
-                && session.legal_actions().iter().any(|a| matches!(a, Action::Recruit { to, .. } if *to == target)) {
-                commands.push(map_menus::Command::RecruitAt(target));
+        if menu.is_none() {
+            if let Some(target) = hovered {
+                map_menus::castle_commands(&mut commands, target, session.legal_actions());
             }
-            commands.push(map_menus::Command::Describe(at));
+            if let Some(at) = described {
+                commands.push(map_menus::Command::Describe(at));
+            }
         }
+        top_art.prepare(&commands, &locale, art.font.as_ref());
+        let can_open_context = session.observation().is_some() && hovered.is_some() && selection.unit().is_none() && menu.is_none()
+            && session.enemy_reach().is_none();
         let auto_objectives = !walking && session.has_objective_notice();
-        let top = if walking || dialogue_open || auto_objectives { map_menus::Response {handled:false,command:None} } else { top_menu.input(&commands) };
+        let mut top = if walking || dialogue_open || auto_objectives { map_menus::Response {handled:false,command:None} } else { top_menu.input(&commands, can_open_context, &top_art) };
+        let keyboard_order = !walking && !dialogue_open && !auto_objectives && !top.handled && menu.is_none();
+        if keyboard_order && let Some(command) = map_menus::order_shortcut(&commands, is_key_pressed, is_key_down) {
+            top = map_menus::Response { handled: true, command: Some(command) };
+        }
         let show_objectives = auto_objectives || session.has_authored_objectives() && !walking && !dialogue_open
             && (top.command == Some(map_menus::Command::Objectives) || !top.handled && render::objectives::hotkey());
         let unit_list = top.command == Some(map_menus::Command::UnitList)
@@ -492,7 +501,13 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             || !input_blocked && map_menus::enemy_moves_hotkey()) {
             session.show_enemy_moves(camera.hex_at(Vec2::from(mouse_position()).to_array()));
         }
-        match top.command {
+        let board_command = top.command.or_else(|| {
+            if !input_blocked && menu.is_none() { map_menus::zoom_hotkey() } else { None }
+        });
+        match board_command {
+            Some(map_menus::Command::ZoomIn) => camera.step_zoom(true),
+            Some(map_menus::Command::ZoomOut) => camera.step_zoom(false),
+            Some(map_menus::Command::ZoomDefault) => camera.toggle_default_zoom(),
             Some(map_menus::Command::Quit) => return Ok(BoardExit::Finished(None)),
             Some(map_menus::Command::Undo) => {
                 let restart = || -> Result<_, Box<dyn Error>> {
@@ -529,17 +544,19 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                     menu = None;
                 }
             }
-            Some(cmd @ (map_menus::Command::Recruit | map_menus::Command::RecruitAt(_) | map_menus::Command::Recall)) => {
+            Some(cmd @ (map_menus::Command::Recruit | map_menus::Command::RecruitAt(_) | map_menus::Command::Recall | map_menus::Command::RecallAt(_))) => {
                 let target = match cmd {
-                    map_menus::Command::RecruitAt(hex) => Some(hex),
-                    _ => map_menus::destination(cmd, session.legal_actions(), selection.unit()),
+                    map_menus::Command::RecruitAt(hex) | map_menus::Command::RecallAt(hex) => Some(hex),
+                    _ => map_menus::destination(cmd, session.legal_actions(),
+                        if keyboard_order { hovered.or(selection.unit()) } else { selection.unit() }),
                 };
                 if let Some(view) = session.observation()
                     && let Some(hex) = target {
                     selection.clear();
                     let mut options = options_at(&selection,hex,view,session.legal_actions(),&data.assets,|id| session.recall_info(id));
                     options.retain(|option| matches!((cmd,&option.action),
-                        (map_menus::Command::Recruit | map_menus::Command::RecruitAt(_),Action::Recruit{..}) | (map_menus::Command::Recall,Action::Recall{..})));
+                        (map_menus::Command::Recruit | map_menus::Command::RecruitAt(_),Action::Recruit{..}) |
+                        (map_menus::Command::Recall | map_menus::Command::RecallAt(_),Action::Recall{..})));
                     menu = menu::Menu::new(hex, options, |_|Vec::new());
                 }
             }
@@ -555,12 +572,6 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             selection.clear();
             menu = None;
             message = None;
-            let pointer = Vec2::from(mouse_position());
-            let view = render::board_viewport();
-            if data.lesson.is_some() && Rect::new(view.x, view.y, view.width, view.height).contains(pointer)
-                && let Some(hex) = camera.hex_at(pointer.to_array()) {
-                top_menu.open_recruit_at(hex, pointer, session.legal_actions());
-            }
         }
         let (mouse_x, mouse_y) = mouse_position();
         let pointer = vec2(mouse_x, mouse_y);
@@ -568,7 +579,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         art.briefing_highlight = None;
         let mut minimap_action = false;
         if let Some(observation) = session.observation() {
-            let reset = is_key_pressed(KeyCode::Home) && !dialogue_open;
+            let reset = is_key_pressed(KeyCode::Home) && !dialogue_open && !top.handled;
             camera.update(render::board_viewport(), observation, reset);
             if let Some(focus) = session.dialogue().and_then(|line| line.focus) {
                 briefing_scroll = camera.scroll_briefing(focus, get_frame_time(), art.speed.scroll, art.animation_rate());
@@ -820,7 +831,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                     || label == end_label && end_turn::modifier_down() && is_key_down(KeyCode::Space);
                 render::draw_turn_button(bounds, highlighted, enabled, art, label);
             }
-            top_menu.draw(&top_art, art.font.as_ref(), &commands);
+            top_menu.draw(&top_art, art.font.as_ref(), &commands, layout.is_some_and(|l| l.tile_size() == 72.));
         };
         if let Some(fight) = session.take_combat() && camera.layout().is_some() {
             frame_trace::input("animation_begin");
@@ -881,6 +892,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 Err(error) => message = Some(error.to_string()),
             }
             if dialog == title_screen::BattleDialog::Preferences {
+                top_art.update_shortcuts(battle_dialogs.displayed_shortcuts());
                 art.show_grid = display_preferences::grid()?;
                 art.speed = display_preferences::speed::Speed::load()?;
                 notify_turn = display_preferences::turn_dialog()?;

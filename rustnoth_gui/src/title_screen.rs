@@ -9,6 +9,7 @@ pub(crate) use battle_dialogs::{BattleDialog, BattleDialogs};
 mod preferences;
 pub(crate) use preferences::tiled;
 mod hotkeys;
+pub(crate) use hotkeys::native_bindings;
 mod help;
 pub(crate) use help::show_board_help;
 pub(crate) mod locale;

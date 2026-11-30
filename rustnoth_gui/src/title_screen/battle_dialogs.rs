@@ -33,6 +33,12 @@ impl BattleDialogs {
         Self::bound_dialog(keys, &hotkeys::pressed()?)
     }
 
+    pub fn displayed_shortcuts(&self) -> impl Iterator<Item = (&'static str, String)> + '_ {
+        self.bindings.as_ref().ok().into_iter().flat_map(|keys| {
+            hotkeys::ACTIONS.iter().enumerate().map(|(index, &(_, id, _))| (id, keys.display(index)))
+        })
+    }
+
     fn bound_dialog(keys: &hotkeys::Bindings, pressed: &str) -> Option<BattleDialog> {
         match keys.shortcut(pressed, &[Command::Achievements, Command::Load, Command::Preferences, Command::Help])? {
             Command::Achievements => Some(BattleDialog::Achievements),
