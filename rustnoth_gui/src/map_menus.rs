@@ -20,6 +20,7 @@ pub(super) enum Command {
     Quit,
     NextUnit,
     ShowEnemyMoves,
+    BestEnemyMoves,
     Recruit,
     RecruitAt(Hex),
     RecallAt(Hex),
@@ -44,6 +45,7 @@ impl Command {
             Self::Quit => ("quit", "Quit to Menu"),
             Self::NextUnit => ("cycle", "Next Unit"),
             Self::ShowEnemyMoves => ("showenemymoves", "Show Enemy Moves"),
+            Self::BestEnemyMoves => ("bestenemymoves", "Best Possible Enemy Moves"),
             Self::Recruit | Self::RecruitAt(_) => ("recruit", "Recruit"),
             Self::Recall | Self::RecallAt(_) => ("recall", "Recall"),
             Self::Describe(_) => ("describeunit", "Unit Type Description"),
@@ -236,7 +238,7 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
         .copied()
         .filter(|c| match group {
             Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::UnitList | Command::Save | Command::Quit),
-            Group::Actions => matches!(c, Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::ShowEnemyMoves),
+            Group::Actions => matches!(c, Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::ShowEnemyMoves | Command::BestEnemyMoves),
             Group::Context => matches!(c, Command::Undo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::RecruitAt(_) | Command::RecallAt(_)),
         })
         .collect();
