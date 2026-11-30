@@ -72,6 +72,32 @@ impl FixedMatch<'_> {
         self.vision[side - 1].with_allied_vision(&sides[side - 1], sides.iter().zip(&self.vision))
     }
 
+    /// The active side's menu setting, available on boards using fog or shroud.
+    pub fn shroud_updates_delayed(&self) -> Option<bool> {
+        let super::MatchState::Playing(turn) = self.state else { return None };
+        let settings = &self.scenario.sides[turn.side - 1];
+        (settings.fog || settings.shroud).then_some(!settings.auto_shroud)
+    }
+
+    pub fn toggle_shroud_updates(&mut self) -> bool {
+        let Some(delayed) = self.shroud_updates_delayed() else { return false };
+        let super::MatchState::Playing(turn) = self.state else { return false };
+        if delayed { self.commit_deferred_sight(turn.side); }
+        self.scenario.sides[turn.side - 1].auto_shroud = delayed;
+        true
+    }
+
+    pub fn update_shroud_now(&mut self) -> bool {
+        let super::MatchState::Playing(turn) = self.state else { return false };
+        if self.shroud_updates_delayed() != Some(true) { return false; }
+        self.commit_deferred_sight(turn.side);
+        true
+    }
+
+    pub(super) fn commit_deferred_sight(&mut self, side: usize) {
+        self.vision[side - 1].add_sight(std::mem::take(&mut self.deferred_sight));
+    }
+
     pub(super) fn refog(&mut self, side: usize) {
         self.update_side_sight(side, true);
     }
@@ -98,7 +124,11 @@ impl FixedMatch<'_> {
             if side.fog || side.shroud {
                 let seen: BTreeSet<_> = route.into_iter()
                     .flat_map(|hex| self.unit_sight(position, hex, unit)).collect();
-                self.vision[unit.side - 1].add_sight(seen);
+                if side.auto_shroud {
+                    self.vision[unit.side - 1].add_sight(seen);
+                } else {
+                    self.deferred_sight.extend(seen);
+                }
             }
         }
     }

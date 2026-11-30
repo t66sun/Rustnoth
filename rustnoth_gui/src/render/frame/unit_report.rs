@@ -12,6 +12,10 @@ pub(super) struct Art {
     headings: [String; 4],
     #[cfg(windows)]
     heading_glyphs: [[Texture; 4]; 2],
+    #[cfg(windows)]
+    font: Option<crate::title_screen::tip_pango::Text>,
+    #[cfg(windows)]
+    name_glyphs: Option<(String, Texture2D)>,
 }
 
 impl Art {
@@ -30,6 +34,10 @@ impl Art {
                     tex
                 })
             })),
+            #[cfg(windows)]
+            font,
+            #[cfg(windows)]
+            name_glyphs: None,
             headings,
             conditions: ["slowed", "poisoned", "petrified"]
                 .map(|name| load_texture(&root.join("images/misc").join(format!("{name}.png")), None)),
@@ -71,6 +79,15 @@ impl Art {
             return;
         }
         let report = movement.session.unit_report(unit, pointer);
+        #[cfg(windows)]
+        if let Some(name) = report.as_ref().and_then(|r| r.name.as_deref()).filter(|s| !s.is_empty())
+            && self.name_glyphs.as_ref().is_none_or(|(previous, _)| previous != name)
+            && let Some(font) = &self.font {
+            let image = font.single_line(name, 17, 124, false, [255; 3]);
+            let texture = Texture2D::from_image(&image);
+            texture.set_filter(FilterMode::Nearest);
+            self.name_glyphs = Some((name.to_owned(), texture));
+        }
         if let Some(report) = &report {
             for weapon in &report.weapons {
                 for id in [format!("{}_attack", weapon.range), weapon.damage_type.clone()] {
@@ -84,6 +101,18 @@ impl Art {
             }
         }
         self.cached = Some(((unit, pointer), report));
+    }
+
+    fn draw_name(&self, name: &str, bounds: Rect, font: &Option<Font>, size: u16) {
+        #[cfg(windows)]
+        if let Some((key, tex)) = &self.name_glyphs && key == name {
+            let scale = (bounds.h / tex.height()).min(bounds.w / tex.width());
+            let dest = tex.size() * scale;
+            draw_texture_ex(tex, bounds.x, bounds.center().y - dest.y / 2., WHITE,
+                DrawTextureParams { dest_size: Some(dest), ..Default::default() });
+            return;
+        }
+        text_in(font, name, bounds, size, WHITE, false);
     }
 }
 
@@ -185,16 +214,9 @@ pub(super) fn draw(
     let name_y = if frame.compact { 79.0 } else { 83.0 };
     let name_h = if frame.compact { 17.0 } else { 20.0 };
     let row = if frame.compact { 16.0 } else { 18.0 };
-    if let Some(name) = &report.name {
-        text(
-            name,
-            3.0,
-            name_y,
-            124.0,
-            name_h,
-            if frame.compact { 15 } else { 17 },
-            WHITE,
-        );
+    let name_bounds = rect(3., name_y, 124., name_h);
+    if let Some(name) = &report.name && name_bounds.bottom() <= frame.end_turn.y - 20. * s {
+        art.frame.unit_report.draw_name(name, name_bounds, &art.font, if frame.compact { 15 } else { 17 });
     }
     let flag = art.frame.side_flags.entry(unit.side).or_insert_with(|| {
         let palette = art.flag_colors.as_ref().map(|colors| (colors, unit.side));

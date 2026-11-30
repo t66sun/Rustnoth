@@ -5,6 +5,8 @@ use engine_lite::wml;
 use macroquad::prelude::*;
 
 mod battle_dialogs;
+mod quit_prompt;
+pub(crate) use quit_prompt::confirm_quit;
 pub(crate) use battle_dialogs::{BattleDialog, BattleDialogs};
 mod preferences;
 pub(crate) use preferences::tiled;
@@ -222,9 +224,10 @@ impl TitleScreen {
                     next_frame().await;
                     let result = match load_game::choose(&self.root, &art, draw_title).await {
                         Ok(Some((board, players))) => crate::show_board(*board, players, None).await,
-                        Ok(None) => Ok(()),
+                        Ok(None) => Ok(crate::ScreenExit::Back),
                         Err(error) => Err(error),
                     };
+                    if matches!(result, Ok(crate::ScreenExit::Desktop)) { return Ok(()); }
                     error = result.err().map(|cause| cause.to_string());
                     bindings = hotkeys::Bindings::load(&self.root)?;
                 }
@@ -239,7 +242,9 @@ impl TitleScreen {
                 }
                 Some(command @ (Command::Campaigns | Command::Multiplayer | Command::Help | Command::Editor | Command::Credits)) => {
                     next_frame().await;
-                    error = self.open(command, &art).await.err().map(|cause| cause.to_string());
+                    let result = self.open(command, &art).await;
+                    if matches!(result, Ok(crate::ScreenExit::Desktop)) { return Ok(()); }
+                    error = result.err().map(|cause| cause.to_string());
                     if matches!(command, Command::Campaigns | Command::Multiplayer) {
                         bindings = hotkeys::Bindings::load(&self.root)?;
                     }
@@ -250,7 +255,7 @@ impl TitleScreen {
         }
     }
 
-    async fn open(&self, command: Command, art: &Art) -> Result<(), Box<dyn Error>> {
+    async fn open(&self, command: Command, art: &Art) -> Result<crate::ScreenExit, Box<dyn Error>> {
         let installed;
         let data = match &self.games {
             Games::Prepared(data) => data,
@@ -278,11 +283,11 @@ impl TitleScreen {
             }
             Command::Credits => {
                 let catalog = data.campaign.as_ref().map(|(file,_)|read_file(file)).transpose()?;
-                credits::show(&self.root,&data.core,catalog.as_deref(),art).await
+                credits::show(&self.root,&data.core,catalog.as_deref(),art).await.map(|()| crate::ScreenExit::Back)
             }
             Command::Multiplayer => Setup::load(self.root.clone(), data.core.clone(), self.seed)?.run().await,
-            Command::Help => help::show(&self.root, &data.core, art).await,
-            Command::Editor => crate::editor::run(&self.root, &data.core, art.locale.game("Lato")).await,
+            Command::Help => help::show(&self.root, &data.core, art).await.map(|()| crate::ScreenExit::Back),
+            Command::Editor => crate::editor::run(&self.root, &data.core, art.locale.game("Lato")).await.map(|()| crate::ScreenExit::Back),
             _ => unreachable!("only game entries open a child screen"),
         }
     }
@@ -300,13 +305,13 @@ fn tips(source: &str, locale: &locale::Locale) -> Result<Vec<(String, String)>, 
 }
 
 
-struct ButtonBacking {
+pub(crate) struct ButtonBacking {
     pixels: ::image::RgbaImage,
     sizes: std::cell::RefCell<std::collections::HashMap<(u16, u16), Texture2D>>,
 }
 
 impl ButtonBacking {
-    fn load(root: &Path) -> Result<[Self; 3], Box<dyn Error>> {
+    pub(crate) fn load(root: &Path) -> Result<[Self; 3], Box<dyn Error>> {
         let backing = |name: &str| -> Result<Self, Box<dyn Error>> {
             let file = root.join("images/buttons/button_normal").join(name);
             Ok(Self { pixels: crate::artwork::rgba(&read_file(&file)?)?, sizes: Default::default() })
@@ -326,7 +331,7 @@ impl ButtonBacking {
             16, Color::from_rgba(186, 172, 125, 255));
     }
 
-    fn draw(&self, bounds: Rect, state: button_canvas::State) {
+    pub(crate) fn draw(&self, bounds: Rect, state: button_canvas::State) {
         let width = (bounds.w - 2.).round().max(1.) as u16;
         let height = (bounds.h - 2.).round().max(1.) as u16;
         let mut sizes = self.sizes.borrow_mut();

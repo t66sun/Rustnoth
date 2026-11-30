@@ -27,6 +27,7 @@ use crate::{
 pub(crate) enum SideAction {
     Gold(i32),
     Modify {
+        hidden: Option<bool>,
         controller: Option<SideController>,
         defeat_condition: Option<crate::scenario_sides::DefeatCondition>,
         gold: Option<i32>,
@@ -346,6 +347,7 @@ impl EventAction {
             }) { return None; }
             let number = |key| cfg.attribute(key).map(|value| value.trim().parse::<i32>()).transpose();
             let action = SideAction::Modify {
+                hidden: cfg.attribute("hidden").map(|_| crate::scenario_sides::bool_attribute(cfg, "hidden", false)),
                 controller: cfg.attribute("controller").and_then(SideController::from_wml),
                 defeat_condition: match cfg.attribute("defeat_condition") {
                     Some(value) => Some(crate::scenario_sides::DefeatCondition::from_wml(value)?),
@@ -438,9 +440,10 @@ impl SideAction {
         for &index in sides {
             match self {
                 SideAction::Gold(amount) => funds[index] += i64::from(*amount),
-                SideAction::Modify { controller, defeat_condition, gold, income, village_gold, village_support } => {
+                SideAction::Modify { hidden, controller, defeat_condition, gold, income, village_gold, village_support } => {
                     if let Some(rule) = defeat_condition { teams[index].defeat_condition = *rule; }
                     let side = &mut teams[index];
+                    if let Some(hidden) = hidden { side.hidden = *hidden; }
                     // team::change_controller_by_wml keeps the currently playing side active.
                     if let Some(controller) = controller
                         && (*controller != SideController::Empty || side.side != active_side) {
@@ -704,6 +707,7 @@ pub(crate) struct ScenarioEvents {
     objective_definitions: BTreeMap<usize, objectives::Definition>,
     handlers: Vec<Arc<Handler>>,
     pub(crate) active_side: usize,
+    pub(crate) handlers_run: u64,
     variables: Scalars,
     pub(crate) items: MapItems,
     pub(crate) new_round_at_start: bool,
@@ -741,6 +745,7 @@ impl ScenarioEvents {
             wounded: None,
             objective_definitions: BTreeMap::new(),
             active_side: 1,
+            handlers_run: 0,
             variables: variables::initial(scenario),
             items: MapItems::default(),
             new_round_at_start: !matches!(scenario.attribute("it_is_a_new_turn"), Some("no" | "false" | "0")),
@@ -789,6 +794,7 @@ impl ScenarioEvents {
             let Some(index) = self.handlers.iter().position(|h| Arc::ptr_eq(h, handler)) else { return };
             self.handlers.remove(index);
         }
+        self.handlers_run += 1;
         for change in &handler.changes {
             change.apply(state, &mut self.items, &mut self.variables, primary, None, self.active_side);
         }

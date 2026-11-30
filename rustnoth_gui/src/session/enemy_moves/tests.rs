@@ -75,6 +75,21 @@ fn command_counts_and_highlights_opponents_then_allows_single_unit_inspection() 
 }
 
 #[test]
+fn best_enemy_moves_ignores_occupancy_but_keeps_the_viewers_shroud() {
+    for shroud in [false, true] {
+        let bundle = scenario(shroud, shroud, 5);
+        let mut session = Session::new(bundle.start(1, |_| unreachable!()).unwrap());
+        session.show_enemy_moves(Some(at(1)));
+        assert!(!session.enemy_reach().unwrap().counts.contains_key(&at(1)));
+        session.show_best_enemy_moves(Some(at(1)));
+        let best = session.enemy_reach().unwrap();
+        assert_eq!(best.counts[&at(1)], 1);
+        assert!(best.threatening.contains(&at(2)));
+        assert!(best.counts.keys().all(|hex| session.observation().unwrap().tiles.iter().any(|t| t.position == *hex)));
+    }
+}
+
+#[test]
 fn range_ignores_fogged_units_and_never_walks_into_unexplored_terrain() {
     for shroud in [false, true] {
         let mut ranges = Vec::new();

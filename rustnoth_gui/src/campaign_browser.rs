@@ -11,7 +11,7 @@ use engine_lite::{campaign, fixed_match::carryover::CampaignCarryover, wml, wml_
 use macroquad::prelude::{next_frame, set_default_camera};
 use rustnoth_gui::session::Players;
 
-use crate::{BoardData, dialog::ListAction, read_file, show_board};
+use crate::{BoardData, ScreenExit, dialog::ListAction, read_file, show_board};
 
 pub(super) struct Browser {
     campaign: wml::Node,
@@ -101,10 +101,10 @@ impl Browser {
             seed: board.seed, installed: Default::default(), mode: None, modifications })
     }
 
-    async fn play_installed(&self, entry: &installed::Campaign, id: &str, selector: &mut selector::Selector<'_>) -> Result<(), Box<dyn Error>> {
+    async fn play_installed(&self, entry: &installed::Campaign, id: &str, selector: &mut selector::Selector<'_>) -> Result<ScreenExit, Box<dyn Error>> {
         let descriptor = self.campaign.children.iter().find(|(tag, cfg)| tag == "campaign" && cfg.attribute("first_scenario") == Some(id))
             .map(|(_, cfg)| cfg).ok_or("Missing campaign descriptor")?;
-        let Some(difficulty) = selector.difficulty(descriptor).await else { return Ok(()) };
+        let Some(difficulty) = selector.difficulty(descriptor).await else { return Ok(ScreenExit::Back) };
         let mode = selector.combat_mode();
         let modifications = selector.modifications();
         let (root, selected) = (self.root.clone(), entry.clone());
@@ -122,19 +122,19 @@ impl Browser {
         game.play_from(id.into()).await
     }
 
-    async fn play_from(&self, id: String) -> Result<(), Box<dyn Error>> {
+    async fn play_from(&self, id: String) -> Result<ScreenExit, Box<dyn Error>> {
         let mut route = CampaignCarryover::default();
         let board = self.board(&id, &mut route)?;
         show_board(board, Players::Campaign, Some((self, route))).await
     }
 
-    pub(super) async fn play_tutorial(mut self, mode: CombatMode, modifications: &[wml::Node]) -> Result<(), Box<dyn Error>> {
+    pub(super) async fn play_tutorial(mut self, mode: CombatMode, modifications: &[wml::Node]) -> Result<ScreenExit, Box<dyn Error>> {
         self.mode = Some(mode);
         self.modifications = modifications.to_vec();
         let mut opening = campaign::select(&self.campaign, crate::tutorial::FIRST_SCENARIO, |file| self.read_map(file))?;
         mode.classify(&mut opening);
         let maps = self.maps.as_deref().ok_or("Missing Battle Training maps")?;
-        let Some(hero) = crate::tutorial::choose_on_map(&opening, &self.core, maps, &self.root, self.seed).await? else { return Ok(()) };
+        let Some(hero) = crate::tutorial::choose_on_map(&opening, &self.core, maps, &self.root, self.seed).await? else { return Ok(ScreenExit::Back) };
         let dir = crate::display_preferences::config_directory()?;
         let mut locale = crate::title_screen::locale::Locale::load(&self.root, crate::title_screen::locale::saved(&dir)?)?;
         crate::tutorial::localize_round_hints(&mut self.campaign, &self.root, &mut locale);
@@ -145,7 +145,7 @@ impl Browser {
         show_board(board, Players::Campaign, Some((&self, route))).await
     }
 
-    pub(super) async fn run(self) -> Result<(), Box<dyn Error>> {
+    pub(super) async fn run(self) -> Result<ScreenExit, Box<dyn Error>> {
         let scenarios: Vec<_> = campaign::scenarios(&self.campaign).collect();
         let mut selector = selector::Selector::new(&self.root, &self.campaign, &scenarios)?;
         selector.campaigns_only = !self.installed.is_empty();
@@ -170,10 +170,14 @@ impl Browser {
                         next_frame().await;
                         self.play_from(id.to_owned()).await
                     };
-                    error = result.err().map(|cause| format!("{id} — {cause}"));
+                    match result {
+                        Ok(ScreenExit::Back) => error = None,
+                        Ok(exit) => return Ok(exit),
+                        Err(cause) => error = Some(format!("{id} — {cause}")),
+                    }
                     while macroquad::prelude::get_char_pressed().is_some() {}
                 }
-                ListAction::Back => return Ok(()),
+                ListAction::Back => return Ok(ScreenExit::Back),
                 ListAction::Idle => {}
             }
             next_frame().await;
