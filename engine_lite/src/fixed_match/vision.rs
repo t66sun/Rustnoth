@@ -7,6 +7,13 @@ use crate::{
 use std::collections::BTreeSet;
 
 impl FixedMatch<'_> {
+    pub fn export_map(&self, view: &crate::observation::Observation) -> String {
+        let terrain: std::collections::HashMap<_, _> = view.tiles.iter()
+            .map(|tile| (tile.position, tile.terrain.as_str())).collect();
+        let border = self.known_border(view.side);
+        self.scenario.board.map().write_known(|at| terrain.get(&at).copied().or_else(|| border.get(&at).map(|p| p.0)))
+    }
+
     /// Terrain on non-playable border hexes for the local display. Omit
     /// unexplored cells, just as observation_for omits unexplored map tiles.
     pub fn known_border(&self, side: usize) -> crate::map::KnownBorder<'_> {
@@ -95,6 +102,7 @@ impl FixedMatch<'_> {
     }
 
     pub(super) fn commit_deferred_sight(&mut self, side: usize) {
+        self.last_move_reversible = false;
         self.vision[side - 1].add_sight(std::mem::take(&mut self.deferred_sight));
     }
 
@@ -183,6 +191,11 @@ Gs^Fds,Gs^Fds,Hh,Hh,Hh,Ww,Ww,Ww"
         assert!(game.known_border(3).is_empty());
         assert_eq!(FULL_VISION_BUILDS.get(), full_builds);
         let view = game.observation_for(1).unwrap();
+        let saved = crate::map::ScenarioMap::parse(&game.export_map(&view)).unwrap();
+        assert_eq!(saved.special_location("1"), Some(Hex { x: 0, y: 0 }));
+        assert_eq!(saved.special_location("2"), None);
+        assert_eq!(saved.terrain_at(north), Some("Gs^Fds"));
+        assert_eq!(saved.terrain_at(unseen), Some("_s"));
         assert!(view.tiles.iter().all(|tile| !first.contains_key(&tile.position)
             && tile.position.x >= 0 && tile.position.y >= 0
             && tile.position.x < view.width && tile.position.y < view.height));

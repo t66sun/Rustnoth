@@ -29,7 +29,8 @@ pub(super) async fn over_board(root: &Path, font: Option<&Font>, message: &str) 
 
 async fn show_on(root: &Path, font: Option<&Font>, message: &str, background: &Texture2D) {
     let skin = dialog::Skin::load(root);
-    let width = (measure_text(message, font, 17, 1.).width.ceil() + 30.).clamp(80., 800.);
+    let longest_line = message.lines().map(|line| measure_text(line, font, 17, 1.).width).fold(0., f32::max);
+    let width = (longest_line.ceil() + 30.).clamp(80., 800.);
     let lines = title_screen::wrap(message, font, width - 30.);
     let height = 30. + lines.len() as f32 * 22.;
     let mut opening = true;

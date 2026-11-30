@@ -76,12 +76,14 @@ message=The battle is over.
             ("", Some("valley")), ("next_scenario=harbor", Some("harbor")),
             ("next_scenario=null", None), ("next_scenario=\"\"", None),
             ("result=defeat\nnext_scenario=harbor", None),
+            ("save=no", Some("valley")),
         ] {
             let scenario = bundle("side 1 turn end", fields);
             let mut game = scenario.start(1, |_| unreachable!()).unwrap();
             assert_eq!(game.next_scenario_after_victory(), None);
             game.step(Action::EndTurn).unwrap();
             assert_eq!(game.next_scenario_after_victory(), expected);
+            assert_eq!(game.save_next_scenario_start(), expected.is_some() && fields != "save=no");
         }
     }
 

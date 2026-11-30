@@ -5,7 +5,7 @@ use std::{error::Error, io, path::Path};
 
 /// Replays have an incoming campaign roster, and always begin before their first command.
 pub(super) async fn watch(session: &mut Session<'_>, events: &[Event], data: &BoardData,
-    art: &mut render::BoardArt, camera: &mut BoardCamera) -> Result<(), Box<dyn Error>> {
+    art: &mut render::BoardArt, camera: &mut BoardCamera, mut lesson: Option<&mut crate::tutorial::Lesson>) -> Result<(), Box<dyn Error>> {
     let load = |file: &str| data.assets.resolve_image(Path::new(file)).and_then(|p| render::load_texture(&p, None));
     let panel = load("themes/editor/classic/toolbar.png");
     let frame = load("buttons/button_square/button_square_30.png");
@@ -22,7 +22,7 @@ pub(super) async fn watch(session: &mut Session<'_>, events: &[Event], data: &Bo
         if crate::map_menus::order_shortcut(&[crate::map_menus::Command::ChatLog], is_key_pressed, is_key_down).is_some() {
             let language = crate::title_screen::locale::saved(&crate::display_preferences::config_directory()?)?;
             let locale = crate::title_screen::locale::Locale::load(&data.wesnoth_root, language)?;
-            data.chat.show(&data.wesnoth_root, &locale, art.font.as_ref(), cursor).await?;
+            data.chat.show(&data.wesnoth_root, &locale, art.font.as_ref(), session.history().len()).await?;
             next_frame().await;
             continue;
         }
@@ -81,7 +81,8 @@ pub(super) async fn watch(session: &mut Session<'_>, events: &[Event], data: &Bo
             _ => {}
         }
         if (step || playing && get_time() >= next) && let Some(event) = events.get(cursor) {
-            event.apply(session)?;
+            if let Some(lesson) = lesson.as_deref_mut() { lesson.replay_event(session,event)?; }
+            else { event.apply(session)?; }
             cursor += 1;
             next = get_time() + 0.65;
             if let Some(view) = session.observation() { art.load(view, &data.assets, session); }

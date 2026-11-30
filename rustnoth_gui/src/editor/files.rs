@@ -213,19 +213,25 @@ pub(super) async fn save(
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, "This map is open in another editor window."));
         }
         if !confirm_choice(dialog, "Overwrite the existing map?", "Cancel", "Overwrite").await { return Ok(None); }
-        write_map(&path, data)?;
-        return Ok(Some(path));
+        store(&path, data, true)?;
+    } else {
+        store(&path, data, false)?;
     }
+    Ok(Some(path))
+}
+
+pub(crate) fn store(path: &Path, data: &str, overwrite: bool) -> io::Result<()> {
+    if overwrite { return write_map(path, data); }
     let mut file = fs::OpenOptions::new()
         .create_new(true)
         .write(true)
-        .open(&path)?;
+        .open(path)?;
     if let Err(error) = file.write_all(data.as_bytes()).and_then(|_| file.flush()) {
         drop(file);
-        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(path);
         return Err(error);
     }
-    Ok(Some(path))
+    Ok(())
 }
 
 fn write_map(path: &Path, data: &str) -> io::Result<()> {
@@ -250,7 +256,7 @@ fn write_map(path: &Path, data: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn destination(folder: &Path, name: &str) -> io::Result<PathBuf> {
+pub(crate) fn destination(folder: &Path, name: &str) -> io::Result<PathBuf> {
     let mut parts = Path::new(name).components();
     if !matches!(parts.next(), Some(Component::Normal(_)))
         || parts.next().is_some()
