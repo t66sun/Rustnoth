@@ -428,7 +428,8 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
     }
     if let Some(checkpoint) = restore {
         if replay_route.is_some() || checkpoint.watch_replay {
-            replay_viewer::watch(&mut session, &checkpoint.events, &data, &mut art, &mut camera, None).await?;
+            let mut labels = std::mem::take(&mut data.labels);
+            replay_viewer::watch(&mut session, &checkpoint.events, &data, &mut labels, &mut locale, &mut art, &mut camera, None).await?;
             return Ok(BoardExit::Finished(None));
         }
         if let Some((lesson, hints)) = data.lesson.as_mut().zip(checkpoint.tutorial_hints) {
@@ -444,7 +445,9 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         }
         if let Some(events) = checkpoint.turn_replay {
             let mut lesson = data.lesson.take();
-            replay_viewer::watch(&mut session, &events, &data, &mut art, &mut camera, lesson.as_mut()).await?;
+            let mut labels = std::mem::take(&mut data.labels);
+            replay_viewer::watch(&mut session, &events, &data, &mut labels, &mut locale, &mut art, &mut camera, lesson.as_mut()).await?;
+            data.labels = labels;
             data.lesson = lesson;
             selection.clear();
             next_frame().await;
@@ -716,6 +719,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                     session.undo_move(restart)?
                 };
                 if let Some(from) = from {
+                    data.labels.rewind_steps(session.history().len());
                     if data.fresh_command_seeds { session.enable_fresh_command_seeds(); }
                     session.enable_combat_playback();
                     selection.clear();
@@ -1166,6 +1170,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 Ok(mut loaded) => {
                     if mode == turn_history::Mode::Replay {
                         loaded.0.chat = data.chat;
+                        loaded.0.labels.continue_replay_from(data.labels);
                     }
                     return Ok(BoardExit::Load(loaded));
                 }
@@ -1183,13 +1188,13 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 map_menus::Command::SetLabel(at) => {
                     let current = data.labels.text(at, view);
                     if let Some((text, team)) = dialog::edit_text::map_label(&data.wesnoth_root, &locale, art.font.as_ref(), current, team_only).await {
-                        data.labels.place(at, view, team, text, art.label_side_color(view.side));
+                        data.labels.place(at, view, team, text, art.label_side_color(view.side), session.history().len());
                     }
                 }
                 map_menus::Command::ClearLabels => {
                     if end_turn::confirm_titled(&data.wesnoth_root, &locale, locale.game("Clear Labels"),
                         "Are you sure you want to clear map labels?").await {
-                        data.labels.clear(view.side);
+                        data.labels.clear(view.side, session.history().len());
                     }
                 }
                 _ => unreachable!(),
