@@ -206,7 +206,7 @@ impl Setup {
         BoardData::from_source(&bytes, &self.core, self.root.clone(), self.root.clone(), self.seed)
     }
 
-    pub(super) async fn run(mut self) -> Result<(), Box<dyn Error>> {
+    pub(super) async fn run(mut self) -> Result<crate::ScreenExit, Box<dyn Error>> {
         let mut view = view::SetupView::new(&self.root, &self.core)?;
         let mut error = None;
         loop {
@@ -219,15 +219,15 @@ impl Setup {
                     // Present loading feedback before parsing the original core catalog.
                     next_frame().await;
                     let result = match self.build() {
-                        Ok(board) => show_board(board, players).await,
+                        Ok(board) => show_board(board, players, None).await,
                         Err(cause) => Err(cause),
                     };
                     match result {
-                        Ok(()) => return Ok(()),
+                        Ok(destination) => return Ok(destination),
                         Err(cause) => error = Some(format!("Choose another map or leader. {cause}")),
                     }
                 }
-                view::Input::Exit => return Ok(()),
+                view::Input::Exit => return Ok(crate::ScreenExit::Back),
                 view::Input::Idle => {}
             }
             next_frame().await;

@@ -9,6 +9,33 @@ pub fn hotkey() -> bool {
     is_key_pressed(KeyCode::J) && (is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl))
 }
 
+pub(crate) enum ScenarioDefault {
+    Text(String),
+    Skirmish,
+    Empty,
+}
+
+impl ScenarioDefault {
+    pub fn read(config: &engine_lite::wml::Node) -> Self {
+        match config.attribute("objectives").filter(|text| !text.is_empty()) {
+            Some(text) => Self::Text(text.to_owned()),
+            None if config.attribute("id") == Some("rustnoth_skirmish") => Self::Skirmish,
+            None => Self::Empty,
+        }
+    }
+
+    fn message(&self, objectives: Option<&ScenarioObjectives>, locale: &Locale) -> String {
+        if let Some(objectives) = objectives { return objective_text(objectives, locale); }
+        match self {
+            Self::Text(markup) => markup.clone(),
+            Self::Skirmish => objective_text(&ScenarioObjectives {
+                victory: vec![locale.game("Defeat enemy leader(s)").to_owned()], ..Default::default()
+            }, locale),
+            Self::Empty => locale.game("No objectives available").to_owned(),
+        }
+    }
+}
+
 fn objective_text(objectives: &ScenarioObjectives, locale: &Locale) -> String {
     if objectives.is_empty() { return locale.game("No objectives available").to_owned(); }
     let mut sections = Vec::new();
@@ -50,7 +77,8 @@ fn panel(view: Vec2, title: Vec2, body: Vec2) -> Rect {
     Rect::new(origin.x, origin.y, size.x, size.y)
 }
 
-pub async fn show(objectives: &ScenarioObjectives, title: &str, locale: &Locale, art: &mut BoardArt, root: &Path) {
+pub async fn show(objectives: Option<&ScenarioObjectives>, fallback: &ScenarioDefault,
+    title: &str, locale: &Locale, art: &mut BoardArt, root: &Path) {
     let mut frame = get_screen_data();
     for pixel in frame.get_image_data_mut() {
         pixel[3] = 255;
@@ -58,7 +86,7 @@ pub async fn show(objectives: &ScenarioObjectives, title: &str, locale: &Locale,
     let board = Texture2D::from_image(&frame);
     board.set_filter(FilterMode::Nearest);
     let tile = get_texture(&mut art.paths, root.join("images/dialogs/translucent65-background.png"));
-    let body_text = objective_text(objectives, locale);
+    let body_text = fallback.message(objectives, locale);
     #[cfg(windows)]
     let renderer = title_screen::tip_pango::Text::load(root, "Lato");
     let font = art.font.as_ref();
@@ -120,6 +148,18 @@ pub async fn show(objectives: &ScenarioObjectives, title: &str, locale: &Locale,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reopening_skirmish_objectives_uses_the_standard_victory_condition() {
+        let locale = Locale::default();
+        let read = |source: &[u8]| ScenarioDefault::read(&engine_lite::wml::parse(source).unwrap());
+        let generated = read(b"id=rustnoth_skirmish");
+        assert_eq!(generated.message(None, &locale),
+            "<big>Victory:</big>\n<span foreground='#00ff00'>• Defeat enemy leader(s)</span>");
+        assert_eq!(read(b"id=standalone").message(None, &locale), "No objectives available");
+        assert_eq!(read(b"id=rustnoth_skirmish\nobjectives=Survive").message(None, &locale), "Survive");
+        assert_eq!(generated.message(Some(&ScenarioObjectives::default()), &locale), "No objectives available");
+    }
 
     #[test]
     fn native_transient_wraps_the_scenario_text_inside_a_centered_message() {

@@ -74,7 +74,7 @@ impl Widgets {
         })
     }
 
-    pub fn frame(&self, l: &Layout, art: &Art, mouse: Vec2, filter: &str, editing: bool, all: bool) {
+    pub fn frame(&self, l: &Layout, art: &DialogArt, mouse: Vec2, filter: &str, editing: bool, all: bool) {
         window(l.window, &self.background);
         let font = art.font.as_ref();
         dialog::text(font, art.locale.ui("Load Game"), l.x(), l.y()+23., 22, GOLD);
@@ -98,7 +98,7 @@ impl Widgets {
         }
     }
 
-    pub fn row(&self, l: &Layout, art: &Art, line: usize, label: &str, date: &str, selected: bool) {
+    pub fn row(&self, l: &Layout, art: &DialogArt, line: usize, label: &str, date: &str, selected: bool) {
         let r = Rect::new(l.x(),l.list().y+line as f32*41.,l.list().w,41.);
         if selected { fill(r,BRIGHT); image(inset(r,1.),&self.selected); } else { fill(r,DARK); }
         let font = art.font.as_ref();
@@ -106,7 +106,7 @@ impl Widgets {
         dialog::text(font,date,l.date_header().x+10.,r.y+27.,17,LABEL);
     }
 
-    pub fn preview(&self, l: &Layout, art: &Art, preview: &Preview, date: &str) {
+    pub fn preview(&self, l: &Layout, art: &DialogArt, preview: &Preview, date: &str) {
         let x = l.filter().x;
         let y = l.y()+40.;
         let font = art.font.as_ref();
@@ -149,11 +149,11 @@ impl Widgets {
         }
     }
 
-    pub fn invalid(&self, l: &Layout, art: &Art, message: &str) {
+    pub fn invalid(&self, l: &Layout, art: &DialogArt, message: &str) {
         dialog::wrap(art.font.as_ref(),message,l.filter().x,l.y()+85.,250.);
     }
 
-    pub fn actions(&self, l: &Layout, art: &Art, mouse: Vec2, has_selection: bool, valid: bool, archive: bool, watch: bool) {
+    pub fn actions(&self, l: &Layout, art: &DialogArt, mouse: Vec2, has_selection: bool, valid: bool, archive: bool, watch: bool) {
         let font = art.font.as_ref();
         for (i,label) in ["Change difficulty","Show replay","Cancel orders"].into_iter().enumerate() {
             let r = l.check(i as f32);
@@ -171,7 +171,7 @@ impl Widgets {
         }
     }
 
-    pub fn prompt(&self, l: &Layout, art: &Art, mouse: Vec2, message: &str, confirm: bool) -> (Rect,Rect) {
+    pub fn prompt(&self, l: &Layout, art: &DialogArt, mouse: Vec2, message: &str, confirm: bool) -> (Rect,Rect) {
         let center = l.window.center();
         let r = Rect::new(center.x-215.,center.y-78.,430.,156.);
         window(r,&self.background);
@@ -184,7 +184,7 @@ impl Widgets {
     }
 }
 
-pub(super) async fn empty(root: &Path, art: &Art, behind: impl Fn(f32,f32)) -> Result<(), Box<dyn Error>> {
+pub(super) async fn empty(root: &Path, art: &DialogArt, behind: impl Fn(f32,f32)) -> Result<(), Box<dyn Error>> {
     let tile = load_texture(root,"images/dialogs/translucent65-background.png")?;
     let font = art.font.as_ref();
     let title = art.locale.ui("No Saved Games");

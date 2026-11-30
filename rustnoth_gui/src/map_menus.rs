@@ -18,13 +18,18 @@ pub(super) enum Command {
     UnitList,
     Dialog(BattleDialog),
     Save,
+    SaveReplay,
     Quit,
+    QuitDesktop,
     NextUnit,
     ShowEnemyMoves,
     Recruit,
     RecruitAt(Hex),
     RecallAt(Hex),
+    DescribeTerrain(Hex),
     Describe(Hex),
+    SetLabel(Hex),
+    ClearLabels,
     Disband,
     Recall,
     Undo,
@@ -42,7 +47,9 @@ impl Command {
             Self::Objectives => ("objectives", "Objectives"),
             Self::StatusTable => ("statustable", "Status Table"),
             Self::Save => ("save", "Save Game"),
+            Self::SaveReplay => ("savereplay", "Save Replay"),
             Self::Quit => ("quit", "Quit to Menu"),
+            Self::QuitDesktop => ("quit-to-desktop", "Quit to Desktop"),
             Self::NextUnit => ("cycle", "Next Unit"),
             Self::ShowEnemyMoves => ("showenemymoves", "Show Enemy Moves"),
             Self::Recruit | Self::RecruitAt(_) => ("recruit", "Recruit"),
@@ -54,10 +61,14 @@ impl Command {
                 BattleDialog::Achievements => "achievements",
                 BattleDialog::Preferences => "preferences",
                 BattleDialog::Help => "help",
+                BattleDialog::Load => "load",
             }, dialog.label()),
             Self::ZoomIn => ("zoomin", "Zoom In"),
             Self::ZoomOut => ("zoomout", "Zoom Out"),
             Self::ZoomDefault => ("zoomdefault", "Default Zoom"),
+            Self::DescribeTerrain(_) => ("describeterrain", "Terrain Description"),
+            Self::SetLabel(_) => ("labelterrain", "Set Label"),
+            Self::ClearLabels => ("clearlabels", "Clear Labels"),
         }
     }
 }
@@ -138,6 +149,11 @@ pub(super) fn described_unit(hovered: Option<Hex>, selected: Option<Hex>,
     [hovered, selected].into_iter().flatten().find(|hex| visible(*hex))
 }
 
+pub(super) fn terrain_command(hovered: Option<Hex>, tiles: &[engine_lite::observation::ObservedTile]) -> Option<Command> {
+    let at = hovered?;
+    crate::render::terrain_for_report(tiles, at).map(|_| Command::DescribeTerrain(at))
+}
+
 pub(super) fn unit_shortcut(described: Option<Hex>, down: impl Fn(KeyCode) -> bool) -> Option<Command> {
     use KeyCode::*;
     if [LeftControl, RightControl, LeftAlt, RightAlt, LeftSuper, RightSuper].into_iter().any(&down) {
@@ -158,10 +174,13 @@ pub(super) fn available(objectives: bool, units: bool, can_cycle: bool, actions:
     commands.push(Command::StatusTable);
     if units { commands.push(Command::UnitList); }
     commands.extend([
+        Command::Dialog(BattleDialog::Load),
         Command::Save,
+        Command::SaveReplay,
         Command::Dialog(BattleDialog::Preferences),
         Command::Dialog(BattleDialog::Help),
         Command::Quit,
+        Command::QuitDesktop,
     ]);
     if can_cycle {
         commands.push(Command::NextUnit)
@@ -174,12 +193,18 @@ pub(super) fn available(objectives: bool, units: bool, can_cycle: bool, actions:
     commands
 }
 pub(super) fn enemy_moves_hotkey() -> bool {
+    command_hotkey(KeyCode::V)
+}
+
+pub(super) fn command_hotkey(key: KeyCode) -> bool {
     let modifier = if cfg!(target_os = "macos") {
         is_key_down(KeyCode::LeftSuper) || is_key_down(KeyCode::RightSuper)
     } else {
         is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl)
     };
-    modifier && is_key_pressed(KeyCode::V)
+    let other = if cfg!(target_os = "macos") { [KeyCode::LeftControl, KeyCode::RightControl] }
+        else { [KeyCode::LeftSuper, KeyCode::RightSuper] };
+    modifier && !other.into_iter().any(is_key_down) && is_key_pressed(key)
         && ![KeyCode::LeftShift, KeyCode::RightShift, KeyCode::LeftAlt, KeyCode::RightAlt].into_iter().any(is_key_down)
 }
 
@@ -225,16 +250,18 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
         .iter()
         .copied()
         .filter(|c| match group {
-            Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::StatusTable | Command::UnitList | Command::Save | Command::Quit),
+            Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::StatusTable | Command::UnitList | Command::Save | Command::SaveReplay | Command::Quit | Command::QuitDesktop),
             Group::Actions => matches!(c, Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::ShowEnemyMoves),
-            Group::Context => matches!(c, Command::Undo | Command::Describe(_) | Command::RecruitAt(_) | Command::RecallAt(_)),
+            Group::Context => matches!(c, Command::Undo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::RecruitAt(_) | Command::RecallAt(_) | Command::SetLabel(_) | Command::ClearLabels),
         })
         .collect();
     if group == Group::Context {
-        entries.sort_by_key(|c| match c {
-            Command::RecruitAt(_) => 0, Command::RecallAt(_) => 1, Command::Undo => 2, _ => 3,
-        });
         entries.extend(Command::ZOOM);
+        entries.sort_by_key(|c| match c {
+            Command::RecruitAt(_) => 0, Command::RecallAt(_) => 1, Command::Undo => 2,
+            Command::DescribeTerrain(_) => 3, Command::Describe(_) => 4,
+            Command::SetLabel(_) => 6, Command::ClearLabels => 7, _ => 5,
+        });
     } else if group == Group::Actions {
         entries.sort_by_key(|c| match c {
             Command::Undo => 0, Command::NextUnit => 1, Command::Recruit => 2, Command::Recall => 3, _ => 4,
@@ -400,6 +427,22 @@ impl State {
 mod tests {
     use super::*;
     #[test]
+    fn the_context_menu_describes_known_terrain_at_the_reference_hex() {
+        let land = Hex { x: 3, y: 2 };
+        let fog = engine_lite::observation::ObservedTile {
+            position: land, terrain: "Gg".into(), visible: false, village_owner: None, time_color: [0; 3],
+        };
+        assert_eq!(terrain_command(Some(Hex { x: 4, y: 2 }), std::slice::from_ref(&fog)), None);
+        assert_eq!(terrain_command(None, std::slice::from_ref(&fog)), None);
+        let entry = terrain_command(Some(land), &[fog]).unwrap();
+        assert_eq!(entry, Command::DescribeTerrain(land));
+        let commands = [Command::Quit, entry, Command::Describe(land)];
+        assert_eq!(items(Group::Context, &commands), [entry, Command::Describe(land), Command::ZoomIn, Command::ZoomOut, Command::ZoomDefault]);
+        assert!(!items(Group::Menu, &commands).contains(&entry));
+        assert!(!items(Group::Actions, &commands).contains(&entry));
+    }
+
+    #[test]
     fn keyboard_orders_match_available_actions_and_require_the_exact_chord() {
         use KeyCode::*;
         let available = [Command::NextUnit, Command::Recruit, Command::Recall];
@@ -514,9 +557,9 @@ mod tests {
         use BattleDialog::*;
         use Command::*;
         assert_eq!(items(Group::Menu, &available(true, true, true, &[])),
-            [Objectives, Dialog(Achievements), StatusTable, UnitList, Save, Dialog(Preferences), Dialog(Help), Quit]);
+            [Objectives, Dialog(Achievements), StatusTable, UnitList, Dialog(Load), Save, SaveReplay, Dialog(Preferences), Dialog(Help), Quit, QuitDesktop]);
         assert_eq!(items(Group::Menu, &available(false, false, false, &[])),
-            [Dialog(Achievements), StatusTable, Save, Dialog(Preferences), Dialog(Help), Quit]);
+            [Dialog(Achievements), StatusTable, Dialog(Load), Save, SaveReplay, Dialog(Preferences), Dialog(Help), Quit, QuitDesktop]);
         assert_eq!(order_shortcut(&[StatusTable], |key| key == KeyCode::S, |key| key == KeyCode::LeftAlt), Some(StatusTable));
     }
 

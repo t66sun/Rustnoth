@@ -36,7 +36,7 @@ cargo run --manifest-path rustnoth_gui/Cargo.toml --locked -- --title core.cfg 5
 cargo run --manifest-path rustnoth_gui/Cargo.toml --locked -- --campaign campaign.cfg ../wesnoth_src/data/campaigns/The_South_Guard/maps core.cfg 5489
 ```
 
-有战役描述时，窗口会显示原版图标、说明与插画。选择战役并按 Enter、双击或点 Play 会进入其首关。按 Tab 或点 Scenarios 可切换到场景列表。打开战役窗口后可直接输入搜索词，或按 Ctrl+F 返回搜索框。空格分隔的词可分别匹配战役原文或译文中的名称、说明和缩写。当前战役仍符合条件时会保持选中。场景列表沿用配置文件顺序。点击场景，或用方向键选择后按 Enter，即可开始本地热座对局。胜利后如有后续场景，点击 Continue 或按 Enter 会载入该场景。持久阵营按 `save_id` 继承胜利结算金币，包含按剩余回合和全图村庄计算的早胜奖励。存活单位和原召回名单随持久阵营进入下一关。相同 ID 的单位出现在新场景指定的位置，其他老兵恢复生命后进入召回名单。Esc 从棋盘返回列表。`--wesnoth-root` 可指定原版素材目录。
+有战役描述时，窗口会显示原版图标、说明与插画。选择战役并按 Enter、双击或点 Play 会进入其首关。按 Tab 或点 Scenarios 可切换到场景列表。打开战役窗口后可直接输入搜索词，或按 Ctrl+F 返回搜索框。空格分隔的词可分别匹配战役原文或译文中的名称、说明和缩写。当前战役仍符合条件时会保持选中。场景列表沿用配置文件顺序。点击场景，或用方向键选择后按 Enter，即可开始本地热座对局。胜利后如有后续场景，点击 Continue 或按 Enter 会载入该场景。持久阵营按 `save_id` 继承胜利结算金币，包含按剩余回合和全图村庄计算的早胜奖励。存活单位和原召回名单随持久阵营进入下一关。相同 ID 的单位出现在新场景指定的位置，其他老兵恢复生命后进入召回名单。在棋盘按 Esc，确认后返回标题画面。`--wesnoth-root` 可指定原版素材目录。
 
 ### 用原版地图建立遭遇战
 
@@ -77,7 +77,7 @@ cargo run --quiet --manifest-path engine_lite/Cargo.toml --bin rustnoth-skirmish
 | 结束回合 | 点击 **End Turn** 或按 Ctrl+空格（macOS 为 Alt+空格）。在确认窗口选择 **Yes** 结束回合，选择 **No** 或按 Esc 返回棋盘 |
 | 缩放棋盘 | 在棋盘上滚动滚轮，按 Home 恢复全图 |
 | 平移棋盘 | 缩放后使用中键拖拽或方向键 |
-| 关闭菜单或退出 | Esc |
+| 关闭菜单或退出 | 菜单内按 Esc 关闭菜单。棋盘上按 Esc、Ctrl+W 或点 **Menu → Quit to Menu**，确认后返回标题。Windows 上按 Ctrl+Q、Alt+F4 或点 **Quit to Desktop**，确认后关闭游戏。选择 **No** 或按 Esc 取消退出 |
 
 在用户的 Rustnoth 配置目录（Windows 为 `%APPDATA%\Rustnoth`）中可新建文本文件 `confirm_end_turn`。默认值 `no_moves` 只在本方有单位且本回合尚未操作时询问。填入 `green` 表示有尚未移动且仍可行动的单位时询问，`yellow` 表示有单位仍可行动时询问，`no` 表示直接结束回合。场景可通过本方的 `no_turn_confirmation=yes` 跳过确认。
 
