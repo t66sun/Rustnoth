@@ -161,6 +161,7 @@ pub struct FixedMatch<'data> {
     show_end_report: bool,
     linger_mode: bool,
     replay_save: bool,
+    prescenario_save: bool,
     current_round: i32,
     kill_stack: Vec<Hex>,
     firing_enemies_defeated: bool,
@@ -213,6 +214,7 @@ impl<'data> FixedMatch<'data> {
             show_end_report: true,
             linger_mode: true,
             replay_save: true,
+            prescenario_save: true,
             current_round: scenario.start_round,
             kill_stack: Vec::new(),
             firing_enemies_defeated: false,
@@ -362,11 +364,12 @@ impl<'data> FixedMatch<'data> {
                     self.scenario.last_round = change.apply(self.scenario.last_round);
                     continue;
                 }
-                BoardChange::EndLevel { victory, report, linger, replay_save, next_scenario, gold } => {
+                BoardChange::EndLevel { victory, report, linger, replay_save, prescenario_save, next_scenario, gold } => {
                     if matches!(self.state, MatchState::Playing(_)) {
                         self.show_end_report = report;
                         self.linger_mode = linger;
                         self.replay_save = replay_save;
+                        self.prescenario_save = prescenario_save;
                         for (treasury, settings) in self.scenario.treasuries.iter_mut().zip(gold) {
                             treasury.override_with(settings);
                         }
@@ -526,6 +529,7 @@ impl<'data> FixedMatch<'data> {
     }
 
     pub fn save_victory_replay(&self) -> bool { self.replay_save && self.human_won() }
+    pub fn save_next_scenario_start(&self) -> bool { self.prescenario_save && self.next_scenario_after_victory().is_some() }
 
     pub fn human_won(&self) -> bool {
         let human_won = |side: usize| self.scenario.sides[side - 1].controller == crate::scenario_sides::SideController::Human;

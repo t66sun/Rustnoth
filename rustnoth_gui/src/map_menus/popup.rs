@@ -42,6 +42,10 @@ impl Layout {
     pub fn row_at(&self, pointer: Vec2) -> Option<usize> {
         (0..self.visible).find(|&i| self.row(i).contains(pointer))
     }
+
+    pub fn submenu_anchor(&self, row: usize) -> Vec2 {
+        self.row(row).point() - Vec2::splat(self.scale)
+    }
 }
 
 struct Caption {
@@ -109,6 +113,7 @@ pub(in crate) struct Art {
     default_zoom_icon: Option<Texture2D>,
     bindings: HashMap<String, String>,
     entries: HashMap<&'static str, Entry>,
+    turn_entries: HashMap<(crate::turn_history::Mode, i32), Entry>,
 }
 
 fn bindings(source: &str) -> HashMap<String, String> {
@@ -141,7 +146,7 @@ impl Art {
         let focus = texture("selection-background.png");
         let default_zoom_icon = crate::render::load_texture(&images.join("icons/action/zoomdefault_25-pressed.png"), None);
         Self { root: images, fonts, button_text, buttons, background, default_zoom_icon,
-            focus, entries: HashMap::new(),
+            focus, entries: HashMap::new(), turn_entries: HashMap::new(),
             bindings: bindings(&fs::read_to_string(root.join("data/core/hotkeys.cfg")).unwrap_or_default()) }
     }
 
@@ -155,18 +160,35 @@ impl Art {
     pub(crate) fn prepare(&mut self, commands: &[Command], locale: &Locale, fallback: Option<&Font>) {
         for command in commands.iter().chain(&Command::ZOOM) {
             let (id, msgid) = command.metadata();
+            if let Command::GoTurn(mode, round) = *command {
+                self.turn_entries.entry((mode, round)).or_insert_with(|| Entry {
+                    icon: None,
+                    name: self.fonts.caption(&locale.game(msgid).replace("$number", &round.to_string()), 15, [215;3], fallback),
+                    shortcut: self.fonts.caption("", 15, [215;3], fallback),
+                });
+                continue;
+            }
+            let submenu = matches!(command, Command::Turns(_));
             self.entries.entry(id).or_insert_with(|| Entry {
-                icon: crate::render::load_texture(&self.root.join(format!("icons/action/{id}_25.png")), None),
-                name: self.fonts.caption(locale.ui(msgid), 15, [215; 3], fallback),
+                icon: crate::render::load_texture(&self.root.join(if submenu { "icons/arrows/short_arrow_right_25.png".to_owned() }
+                    else { format!("icons/action/{id}_25.png") }), None),
+                name: self.fonts.caption(if submenu { locale.game(msgid) } else { locale.ui(msgid) }, 15, [215; 3], fallback),
                 shortcut: self.fonts.caption(self.bindings.get(id).map_or("", String::as_str), 15, [215; 3], fallback),
             });
+        }
+    }
+
+    fn entry(&self, command: Command) -> &Entry {
+        match command {
+            Command::GoTurn(mode, round) => &self.turn_entries[&(mode, round)],
+            _ => &self.entries[command.metadata().0],
         }
     }
 
     pub(super) fn layout(&self, commands: &[Command], anchor: Vec2, canvas: Vec2, scale: f32) -> Layout {
         let mut cols = Metrics::default();
         for cmd in commands {
-            let item = &self.entries[cmd.metadata().0];
+            let item = self.entry(*cmd);
             if item.icon.is_some() { cols.icon = 18.; }
             cols.name = cols.name.max(item.name.size.x);
             cols.shortcut = cols.shortcut.max(item.shortcut.size.x);
@@ -211,7 +233,7 @@ impl Art {
             } else {
                 fill(r, Color::from_rgba(0,0,0,89));
             }
-            let item = &self.entries[cmd.metadata().0];
+            let item = self.entry(*cmd);
             let icon = if *cmd == Command::ZoomDefault && default_zoom { self.default_zoom_icon.as_ref() } else { None };
             if let Some(icon) = icon.or(item.icon.as_ref()) {
                 draw_texture_ex(icon, r.x+5.*s, (r.center().y-9.*s).floor(), WHITE, DrawTextureParams {

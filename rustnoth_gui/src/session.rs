@@ -352,6 +352,7 @@ impl<'rules> Session<'rules> {
         Some(self.game.linger_time()?.color)
     }
     pub fn save_victory_replay(&self) -> bool { self.game.save_victory_replay() }
+    pub fn save_next_scenario_start(&self) -> bool { self.game.save_next_scenario_start() }
 
     pub fn retained_gold(&self) -> Option<i64> {
         self.game.retained_gold(self.observation.as_ref()?.side)
