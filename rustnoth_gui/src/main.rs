@@ -251,6 +251,7 @@ impl Launch {
 
 struct BoardData {
     labels: map_labels::Labels,
+    disallow_recall: bool,
     fresh_command_seeds: bool,
     tutorial_award: Option<title_screen::tutorial_progress::Award>,
     source: Vec<u8>,
@@ -274,7 +275,7 @@ impl BoardData {
         if !images.is_dir() {
             return Err(format!("Wesnoth image directory is missing at {}", images.display()).into());
         }
-        let (scenario, (assets, title, story, default_objectives, skip_turn_confirmation, turn_names, tutorial_award, fresh_command_seeds, labels)) =
+        let (scenario, (assets, title, story, default_objectives, skip_turn_confirmation, turn_names, tutorial_award, fresh_command_seeds, labels, disallow_recall)) =
             Bundle::parse_with_core_and(source, core, |sources| {
                 let config = sources.scenario;
                 let fresh_command_seeds = sources.bundle.attribute("rustnoth_interactive_rng") == Some("yes")
@@ -284,10 +285,12 @@ impl BoardData {
                 let story = story::read(config, &title);
                 Ok((assets, title, story, render::objectives::ScenarioDefault::read(config), end_turn::side_overrides(config),
                     turn_notice::names(config), title_screen::tutorial_progress::Award::from_victory(config),
-                    fresh_command_seeds, map_labels::Labels::new(config)))
+                    fresh_command_seeds, map_labels::Labels::new(config),
+                    matches!(config.attribute("disallow_recall"), Some("yes" | "true" | "1"))))
             })?;
         Ok(Self {
             labels,
+            disallow_recall,
             source: source.to_vec(), core: core.to_vec(), restore: None,
             fresh_command_seeds,
             scenario,
@@ -463,6 +466,9 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         }
         if session.can_show_enemy_moves() { commands.push(map_menus::Command::ShowEnemyMoves); }
         let hovered = camera.hex_at(top_menu.target_point(Vec2::from(mouse_position()).to_array()));
+        if let Some(sites) = session.empty_recall_sites() {
+            map_menus::empty_recall_commands(&mut commands, hovered, sites);
+        }
         let described = session.observation().and_then(|view| {
             map_menus::described_unit(hovered, selection.unit(), |at| view.units.iter().any(|u| u.position == at))
         });
@@ -591,6 +597,12 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                     camera.center_world([hex.x as f32 * 0.75 + 0.5, hex.y as f32 + hex.x.rem_euclid(2) as f32 * 0.5 + 0.5]);
                     menu = None;
                 }
+            }
+            Some(map_menus::Command::Recall | map_menus::Command::RecallAt(_)) if session.empty_recall_sites().is_some() => {
+                let text = locale.game(if data.disallow_recall { "You are separated from your soldiers and may not recall them." }
+                    else { "There are no troops available to recall.\n(You must have veteran survivors from a previous scenario.)" });
+                turn_notice::over_board(&data.wesnoth_root, art.font.as_ref(), text).await;
+                continue;
             }
             Some(cmd @ (map_menus::Command::Recruit | map_menus::Command::RecruitAt(_) | map_menus::Command::Recall | map_menus::Command::RecallAt(_))) => {
                 let target = match cmd {

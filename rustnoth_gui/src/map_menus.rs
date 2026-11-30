@@ -141,6 +141,13 @@ pub(super) fn castle_commands(commands: &mut Vec<Command>, target: Hex, actions:
     }
 }
 
+pub(super) fn empty_recall_commands(commands: &mut Vec<Command>, target: Option<Hex>, sites: &std::collections::BTreeSet<Hex>) {
+    commands.push(Command::Recall);
+    if let Some(at) = target.filter(|at| sites.contains(at)) {
+        commands.push(Command::RecallAt(at));
+    }
+}
+
 // menu_handler::current_unit prefers the visible unit beneath the pointer.
 pub(super) fn described_unit(hovered: Option<Hex>, selected: Option<Hex>,
     visible: impl Fn(Hex) -> bool) -> Option<Hex> {
@@ -524,6 +531,18 @@ mod tests {
         assert_eq!(at(one), [Command::RecruitAt(one), Command::RecallAt(one), Command::ZoomIn, Command::ZoomOut, Command::ZoomDefault]);
         assert_eq!(at(two), [Command::RecallAt(two), Command::ZoomIn, Command::ZoomOut, Command::ZoomDefault]);
         assert_eq!(at(Hex { x: 1, y: 1 }), [Command::ZoomIn, Command::ZoomOut, Command::ZoomDefault]);
+    }
+    #[test]
+    fn empty_reserves_still_offer_recall_in_actions_and_on_the_recruiting_castle() {
+        let keep = Hex { x: 0, y: 0 };
+        let sites = [keep].into_iter().collect();
+        for (at, on_castle) in [(keep, true), (Hex { x: 2, y: 2 }, false)] {
+            let mut commands = Vec::new();
+            empty_recall_commands(&mut commands, Some(at), &sites);
+            assert_eq!(items(Group::Actions, &commands), [Command::Recall]);
+            assert_eq!(items(Group::Context, &commands).contains(&Command::RecallAt(at)), on_castle);
+            assert_eq!(order_shortcut(&commands, |k| k == KeyCode::R, |k| k == KeyCode::LeftAlt), Some(Command::Recall));
+        }
     }
     #[test]
     fn empty_terrain_offers_zoom_and_tutorial_undo_precedes_it_when_available() {
