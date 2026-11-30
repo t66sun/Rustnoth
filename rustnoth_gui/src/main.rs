@@ -446,10 +446,12 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         let described = session.observation().and_then(|view| {
             map_menus::described_unit(hovered, selection.unit(), |at| view.units.iter().any(|u| u.position == at))
         });
+        let terrain_command = session.observation().and_then(|view| map_menus::terrain_command(hovered, &view.tiles));
         if menu.is_none() {
             if let Some(target) = hovered {
                 map_menus::castle_commands(&mut commands, target, session.legal_actions());
             }
+            if let Some(command) = terrain_command { commands.push(command); }
             if let Some(at) = described {
                 commands.push(map_menus::Command::Describe(at));
             }
@@ -478,16 +480,21 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         let save = menu.is_none()
             && (top.command == Some(map_menus::Command::Save) || !modal_input && save_dialog::save_pressed());
         let unit_command = top.command.or_else(|| {
-            if !modal_input && !save && menu.is_none() && is_key_pressed(KeyCode::D) {
+            if !modal_input && !save && menu.is_none() && map_menus::command_hotkey(KeyCode::T) {
+                terrain_command
+            } else if !modal_input && !save && menu.is_none() && is_key_pressed(KeyCode::D) {
                 map_menus::unit_shortcut(described, is_key_down)
             } else {
                 None
             }
         });
-        let describe = match unit_command {
-            Some(map_menus::Command::Describe(at)) => Some(at),
+        let describe = session.observation().and_then(|view| match unit_command {
+            Some(map_menus::Command::DescribeTerrain(at)) => render::terrain_for_report(&view.tiles, at)
+                .map(|code| title_screen::HelpTarget::Terrain(code.to_owned())),
+            Some(map_menus::Command::Describe(at)) => view.units.iter().find(|u| u.position == at)
+                .map(|u| title_screen::HelpTarget::Unit(u.type_id.clone())),
             _ => None,
-        };
+        });
         let input_blocked = modal_input || save || describe.is_some();
         if !input_blocked && is_key_pressed(KeyCode::G)
             && (is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl)
@@ -904,9 +911,8 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             next_frame().await;
             continue;
         }
-        if let Some(at) = describe && let Some(view) = session.observation()
-            && let Some(unit) = view.units.iter().find(|u| u.position == at) {
-            if let Err(error) = title_screen::show_board_help(&data, Some(view), Some(&unit.type_id), &mut locale).await {
+        if let Some(target) = describe {
+            if let Err(error) = title_screen::show_board_help(&data, session.observation(), Some(target), &mut locale).await {
                 message = Some(error.to_string());
             }
             next_frame().await;
