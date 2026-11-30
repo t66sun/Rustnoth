@@ -40,6 +40,8 @@ pub struct Combatant {
 /// Public animation result of one completed blow. Contains no random draw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResolvedBlow {
+    pub chance: u8,
+    pub potential_damage: u32,
     pub retaliation: bool,
     pub hit: bool,
     pub lost_hp: u32,
@@ -164,6 +166,8 @@ pub(crate) fn exchange_with_blows(
                     }
                     if let Some(trace) = blows.as_deref_mut() {
                         trace.push(ResolvedBlow { retaliation: index == 1, hit,
+                            chance: unit.hit_chance,
+                            potential_damage: before.min(if slowed[index] { unit.slow_damage } else { unit.damage }),
                             lost_hp: before - hp[target], remaining_hp: hp });
                     }
                     if hp[target] == 0 || petrified[target] {
@@ -258,8 +262,8 @@ mod tests {
         exchange_with_blows(unit(6, 4, 5, 0), unit(20, 2, 9, 100),
             NonZeroU32::MIN, &mut rng, false, Some(&mut trace));
         assert_eq!(trace, [
-            ResolvedBlow {retaliation:false,hit:false,lost_hp:0,remaining_hp:[6,20]},
-            ResolvedBlow {retaliation:true,hit:true,lost_hp:6,remaining_hp:[0,20]}
+            ResolvedBlow {retaliation:false,hit:false,lost_hp:0,remaining_hp:[6,20],chance:0,potential_damage:5},
+            ResolvedBlow {retaliation:true,hit:true,lost_hp:6,remaining_hp:[0,20],chance:100,potential_damage:6}
         ]);
         assert_eq!(rng.seed_and_calls(), (5489, 2));
     }

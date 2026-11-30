@@ -558,6 +558,7 @@ impl<'rules> Battlefield<'rules> {
         position: Hex,
         mut preferred: Option<&str>,
         supports_type: impl Fn(&UnitType) -> bool,
+        mut record: impl FnMut(usize, &UnitType),
     ) {
         let Some(unit) = self.units.get_mut(&position) else {
             return;
@@ -589,6 +590,7 @@ impl<'rules> Battlefield<'rules> {
 
             unit.experience -= required;
             unit.unit_type = next_type;
+            record(unit.side, next_type);
             unit.undead_variation = None;
             unit.upkeep_override = None;
             unit.recall_cost = next_type.recall_cost;
@@ -1160,7 +1162,7 @@ mod tests {
         let unit = board.units.get_mut(&EAST).unwrap();
         unit.poisoned = true;
         unit.experience = unit.max_experience();
-        board.advance_after_combat(EAST, None, |_| true);
+        board.advance_after_combat(EAST, None, |_| true, |_, _| {});
         assert_eq!(board.unit_at(EAST).unwrap().unit_type.id, "Pikeman");
         assert!(!board.unit_at(EAST).unwrap().poisoned);
     }
@@ -1305,7 +1307,7 @@ mod tests {
 
         board.place_recall(1, "West", WEST).unwrap();
         assert_eq!(board.unit_at(WEST).unwrap().hitpoints, 9);
-        board.advance_after_combat(WEST, None, |_| true);
+        board.advance_after_combat(WEST, None, |_| true, |_, _| {});
         let veteran = board.unit_at(WEST).unwrap();
         assert_eq!(veteran.unit_type.id, "Veteran");
         assert_eq!((veteran.hitpoints, veteran.max_hitpoints(), veteran.attack_damage(0)), (51, 51, 12));
@@ -1666,7 +1668,7 @@ mod tests {
         let unit = board.units.get_mut(&hex).unwrap();
         unit.slowed = true;
         unit.experience = unit.max_experience();
-        board.advance_after_combat(hex, None, |_| true);
+        board.advance_after_combat(hex, None, |_| true, |_, _| {});
         let advanced = board.unit_at(hex).unwrap();
         assert_eq!(advanced.unit_type.id, "Veteran");
         assert!(!advanced.slowed);

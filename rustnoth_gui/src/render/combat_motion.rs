@@ -552,6 +552,7 @@ mod tests {
         };
         assert!(ctx.select(&doc.children).frames.is_empty());
         let blow = ResolvedBlow {
+            chance: 100, potential_damage: 4,
             retaliation: false,
             hit: true,
             lost_hp: 4,
