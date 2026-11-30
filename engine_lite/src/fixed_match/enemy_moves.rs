@@ -13,6 +13,14 @@ pub struct EnemyReach {
 
 impl FixedMatch<'_> {
     pub fn enemy_reach(&self, viewer: usize, only: Option<Hex>, goal: Option<Hex>) -> EnemyReach {
+        self.project_enemy_reach(viewer, only, goal, false)
+    }
+
+    pub fn best_enemy_reach(&self, viewer: usize, goal: Option<Hex>) -> EnemyReach {
+        self.project_enemy_reach(viewer, None, goal, true)
+    }
+
+    fn project_enemy_reach(&self, viewer: usize, only: Option<Hex>, goal: Option<Hex>, ignore_units: bool) -> EnemyReach {
         let mut result = EnemyReach::default();
         let Some(view) = self.observation_for(viewer) else { return result };
         let tiles: BTreeMap<_, _> = view.tiles.iter().map(|tile| (tile.position, tile)).collect();
@@ -27,7 +35,7 @@ impl FixedMatch<'_> {
             let hostile = |other: usize| side.is_enemy(&self.scenario.sides[other - 1]);
             let villages: Vec<_> = if unit.unit_type.village_teleport {
                 tiles.values().filter(|t| t.village_owner == Some(enemy.side)
-                    && (t.position == enemy.position || !visible.contains_key(&t.position)))
+                    && (ignore_units || t.position == enemy.position || !visible.contains_key(&t.position)))
                     .map(|t| t.position).collect()
             } else { Vec::new() };
             let reachable = reachable_with_teleports(enemy.position, unit.max_movement().max(0) as u32,
@@ -37,8 +45,8 @@ impl FixedMatch<'_> {
                     let cost = if enemy.slowed { base.checked_mul(NonZeroU32::new(2)?)? } else { base };
                     // Native path highlights include pass-through allies. Their hexes
                     // are traversable even though the mover cannot end an order there.
-                    let blocked = visible.get(&hex).is_some_and(|occupant| hostile(occupant.side));
-                    let stops_movement = !unit.unit_type.skirmisher && hex.neighbors().any(|next| {
+                    let blocked = !ignore_units && visible.get(&hex).is_some_and(|occupant| hostile(occupant.side));
+                    let stops_movement = !ignore_units && !unit.unit_type.skirmisher && hex.neighbors().any(|next| {
                         visible.get(&next).is_some_and(|occupant| occupant.emits_zoc && hostile(occupant.side))
                     });
                     Some(MovementTile { cost, occupancy: if blocked { Occupancy::Enemy } else { Occupancy::Empty }, stops_movement })

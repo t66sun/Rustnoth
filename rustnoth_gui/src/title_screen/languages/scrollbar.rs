@@ -3,7 +3,7 @@ use crate::list_scroll::Scroll;
 use macroquad::prelude::*;
 use std::{error::Error, path::Path};
 
-pub(super) struct BarArt([[Texture2D; 3]; 3]);
+pub(crate) struct BarArt([[Texture2D; 3]; 3]);
 
 impl BarArt {
     pub fn load(root: &Path) -> Result<Self, Box<dyn Error>> {

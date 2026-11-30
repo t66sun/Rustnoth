@@ -17,6 +17,7 @@ impl Veteran {
         let mut n = Node::default();
         n.set_literal("type", &u.type_id);
         n.set_literal("canrecruit", u.can_recruit);
+        if u.unrenamable { n.set_literal("unrenamable", "yes"); }
         if u.guardian { n.set_literal("ai_special", "guardian"); }
         n.set_literal("variation", &u.variation);
         n.set_literal("experience", u.experience);
@@ -54,6 +55,8 @@ impl Veteran {
         let type_id = n.attribute("type").filter(|s| !s.is_empty())?;
         let mut unit = crate::starting_units::authored_unit(n, 1, type_id, None, false,
             matches!(n.attribute("canrecruit"), Some("yes" | "true")));
+        // Roster names are already resolved, including literal '$' entered by a player.
+        unit.display_name = n.attribute("name").map(str::to_owned);
         let recall_filter = RecallFilter::read(unit.recall_filter.take(), &Default::default());
         Some(Self { unit, earned_amlas: n.attribute("earned_amlas")?.parse().ok()?, recall_filter })
     }
@@ -69,6 +72,7 @@ impl Veteran {
                 side: unit.side, id: unit.id.clone(), type_id: unit.unit_type.id.clone(),
                 variation: unit.unit_type.variation_id.clone(), position: None,
                 display_name: unit.display_name.clone(), portrait: unit.portrait.clone(),
+                unrenamable: unit.unrenamable,
                 female: Some(unit.female),
                 facing: unit.facing,
                 can_recruit: unit.can_recruit, extra_recruits: unit.extra_recruits.clone(),

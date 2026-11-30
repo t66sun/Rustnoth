@@ -29,14 +29,14 @@ pub(crate) fn window(r: Rect, tile: &Texture2D) {
     super::super::preferences::tiled(inset(r, 2.), tile);
 }
 
-pub(super) fn clip(r: Option<Rect>, scale: f32) {
+pub(crate) fn clip(r: Option<Rect>, scale: f32) {
     let ratio = scale * screen_dpi_scale();
     let bounds = r.map(|r| ((r.x * ratio).round() as i32, (r.y * ratio).round() as i32,
         (r.w * ratio).round() as i32, (r.h * ratio).round() as i32));
     unsafe { get_internal_gl().quad_gl.scissor(bounds); }
 }
 
-pub(super) fn highlight(r: Rect, selected: bool, image: &Texture2D) {
+pub(crate) fn highlight(r: Rect, selected: bool, image: &Texture2D) {
     let inside = if selected {
         outline(r, Color::from_rgba(185, 158, 75, 255));
         inset(r, 1.)

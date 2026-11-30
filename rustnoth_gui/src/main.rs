@@ -38,6 +38,7 @@ mod saved_game;
 mod replay_viewer;
 mod save_dialog;
 mod unit_list;
+mod status_table;
 mod scenario_report;
 mod screenshot;
 mod title_screen;
@@ -464,7 +465,10 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         if session.can_undo_tutorial_move() || data.lesson.as_ref().and_then(|lesson| lesson.undo_from(&session)).is_some() {
             commands.push(map_menus::Command::Undo);
         }
-        if session.can_show_enemy_moves() { commands.push(map_menus::Command::ShowEnemyMoves); }
+        if session.can_show_enemy_moves() {
+            commands.extend([map_menus::Command::ShowEnemyMoves, map_menus::Command::BestEnemyMoves]);
+        }
+        if session.observation().is_some() { commands.push(map_menus::Command::LabelSettings); }
         let hovered = camera.hex_at(top_menu.target_point(Vec2::from(mouse_position()).to_array()));
         if let Some(sites) = session.empty_recall_sites() {
             map_menus::empty_recall_commands(&mut commands, hovered, sites);
@@ -480,7 +484,14 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             if let Some(command) = terrain_command { commands.push(command); }
             if let Some(at) = described {
                 commands.push(map_menus::Command::Describe(at));
+                if session.renamable_name(at).is_some() {
+                    commands.push(map_menus::Command::Rename(at));
+                }
             }
+        }
+        if let Some(delayed) = session.shroud_updates_delayed() {
+            commands.push(map_menus::Command::DelayShroud(delayed));
+            if delayed { commands.push(map_menus::Command::UpdateShroud); }
         }
         let can_open_context = session.observation().is_some() && hovered.is_some() && selection.unit().is_none() && menu.is_none()
             && session.enemy_reach().is_none();
@@ -530,8 +541,12 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             _ => None,
         });
         let label_action = match top.command {
-            Some(cmd @ (map_menus::Command::SetLabel(_) | map_menus::Command::ClearLabels)) => Some((cmd, false)),
+            Some(cmd @ (map_menus::Command::SetLabel(_) | map_menus::Command::ClearLabels | map_menus::Command::LabelSettings)) => Some((cmd, false)),
             None if !modal_input && menu.is_none() => map_labels::shortcut(&commands),
+            _ => None,
+        };
+        let rename = match top.command {
+            Some(map_menus::Command::Rename(at)) => Some(at),
             _ => None,
         };
         let quit = match top.command {
@@ -543,7 +558,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             }
             _ => None,
         };
-        let input_blocked = modal_input || save || describe.is_some() || label_action.is_some() || quit.is_some();
+        let input_blocked = modal_input || save || describe.is_some() || label_action.is_some() || rename.is_some() || quit.is_some();
         if !input_blocked && is_key_pressed(KeyCode::G)
             && (is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl)
                 || cfg!(target_os = "macos") && (is_key_down(KeyCode::LeftSuper) || is_key_down(KeyCode::RightSuper))) {
@@ -555,11 +570,21 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         if menu.is_none() && (top.command == Some(map_menus::Command::ShowEnemyMoves)
             || !input_blocked && map_menus::enemy_moves_hotkey()) {
             session.show_enemy_moves(camera.hex_at(Vec2::from(mouse_position()).to_array()));
+        } else if menu.is_none() && (top.command == Some(map_menus::Command::BestEnemyMoves)
+            || !input_blocked && map_menus::command_hotkey(KeyCode::B)) {
+            session.show_best_enemy_moves(camera.hex_at(Vec2::from(mouse_position()).to_array()));
         }
         let board_command = top.command.or_else(|| {
             if !input_blocked && menu.is_none() { map_menus::zoom_hotkey() } else { None }
         });
         match board_command {
+            Some(command @ (map_menus::Command::DelayShroud(_) | map_menus::Command::UpdateShroud)) => {
+                match command {
+                    map_menus::Command::UpdateShroud => { session.update_shroud_now(); }
+                    _ => { session.toggle_shroud_updates(); }
+                }
+                if let Some(view) = session.observation() { art.load(view, &data.assets, &session); }
+            }
             Some(map_menus::Command::ZoomIn) => camera.step_zoom(true),
             Some(map_menus::Command::ZoomOut) => camera.step_zoom(false),
             Some(map_menus::Command::ZoomDefault) => camera.toggle_default_zoom(),
@@ -976,6 +1001,14 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             next_frame().await;
             continue;
         }
+        if let Some(at) = rename && let Some(current) = session.renamable_name(at) {
+            if let Some(name) = dialog::edit_text::unit_name(&data.wesnoth_root, &locale, art.font.as_ref(), current).await
+                && session.rename_unit(at, &name) {
+                art.clear_unit_report();
+            }
+            next_frame().await;
+            continue;
+        }
         if let Some(target) = describe {
             if let Err(error) = title_screen::show_board_help(&data, session.observation(), Some(target), &mut locale).await {
                 message = Some(error.to_string());
@@ -985,9 +1018,13 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         }
         if let Some((command, team_only)) = label_action && let Some(view) = session.observation() {
             match command {
+                map_menus::Command::LabelSettings => {
+                    let names = if players == Players::HotSeat { data.turn_names.as_slice() } else { &[] };
+                    data.labels.settings(view, &data.wesnoth_root, &mut locale, &art, names).await;
+                }
                 map_menus::Command::SetLabel(at) => {
                     let current = data.labels.text(at, view);
-                    if let Some((text, team)) = map_labels::edit(&data.wesnoth_root, &locale, art.font.as_ref(), current, team_only).await {
+                    if let Some((text, team)) = dialog::edit_text::map_label(&data.wesnoth_root, &locale, art.font.as_ref(), current, team_only).await {
                         data.labels.place(at, view, team, text, art.label_side_color(view.side));
                     }
                 }
@@ -1015,6 +1052,15 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                     Ok(()) => format!("Saved {name}"),
                     Err(e) => format!("Save failed: {e}"),
                 });
+            }
+            next_frame().await;
+            continue;
+        }
+        if top.command == Some(map_menus::Command::StatusTable) && let Some(view) = session.observation() {
+            match status_table::show(&data, &session, view, players, &locale, &art).await {
+                Ok(Some(at)) => camera.center_world([at.x as f32 * 0.75 + 0.5, at.y as f32 + at.x.rem_euclid(2) as f32 * 0.5 + 0.5]),
+                Ok(None) => {}
+                Err(error) => message = Some(error.to_string()),
             }
             next_frame().await;
             continue;

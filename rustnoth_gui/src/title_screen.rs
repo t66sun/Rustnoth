@@ -16,7 +16,7 @@ mod help;
 pub(crate) use help::{show_board_help, HelpTarget};
 pub(crate) mod locale;
 mod languages;
-pub(crate) use languages::window;
+pub(crate) use languages::{BarArt as ListScrollbar, clip as clip_list, highlight as highlight_row, window};
 mod load_game;
 mod credits;
 mod community;
@@ -305,13 +305,13 @@ fn tips(source: &str, locale: &locale::Locale) -> Result<Vec<(String, String)>, 
 }
 
 
-struct ButtonBacking {
+pub(crate) struct ButtonBacking {
     pixels: ::image::RgbaImage,
     sizes: std::cell::RefCell<std::collections::HashMap<(u16, u16), Texture2D>>,
 }
 
 impl ButtonBacking {
-    fn load(root: &Path) -> Result<[Self; 3], Box<dyn Error>> {
+    pub(crate) fn load(root: &Path) -> Result<[Self; 3], Box<dyn Error>> {
         let backing = |name: &str| -> Result<Self, Box<dyn Error>> {
             let file = root.join("images/buttons/button_normal").join(name);
             Ok(Self { pixels: crate::artwork::rgba(&read_file(&file)?)?, sizes: Default::default() })
@@ -331,7 +331,7 @@ impl ButtonBacking {
             16, Color::from_rgba(186, 172, 125, 255));
     }
 
-    fn draw(&self, bounds: Rect, state: button_canvas::State) {
+    pub(crate) fn draw(&self, bounds: Rect, state: button_canvas::State) {
         let width = (bounds.w - 2.).round().max(1.) as u16;
         let height = (bounds.h - 2.).round().max(1.) as u16;
         let mut sizes = self.sizes.borrow_mut();

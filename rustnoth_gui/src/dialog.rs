@@ -1,5 +1,6 @@
 //! Shared artwork, panel layout and scrollable choices for desktop launch menus.
 mod backdrop;
+pub(crate) mod edit_text;
 mod skin;
 pub(crate) use backdrop::Backdrop;
 pub(crate) use skin::Skin;

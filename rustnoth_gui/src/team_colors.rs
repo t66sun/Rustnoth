@@ -13,6 +13,7 @@ pub struct TeamColors {
 #[derive(Debug)]
 struct TeamColor {
     replacements: HashMap<Rgb, Rgb>,
+    midpoint: Rgb,
     marker: Rgb,
 }
 
@@ -83,7 +84,7 @@ impl TeamColors {
                 })
                 .collect();
             let marker = colors.get(3).copied().unwrap_or(midpoint);
-            sides.push(TeamColor { replacements, marker });
+            sides.push(TeamColor { replacements, midpoint, marker });
         }
         if sides.is_empty() {
             return Err(invalid_data("missing default team color ranges"));
@@ -109,6 +110,11 @@ impl TeamColors {
     /// Returns the high-contrast marker RGB for a one-based side.
     pub fn marker_color(&self, side: usize) -> Option<[u8; 3]> {
         self.sides.get(side.checked_sub(1)?).map(|team| team.marker)
+    }
+
+    /// The first RGB in a Wesnoth color range, used for side names in label settings.
+    pub fn primary_color(&self, side: usize) -> Option<[u8; 3]> {
+        self.sides.get(side.checked_sub(1)?).map(|team| team.midpoint)
     }
 }
 
