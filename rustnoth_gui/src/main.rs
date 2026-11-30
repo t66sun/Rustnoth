@@ -122,7 +122,7 @@ fn main() -> ExitCode {
         let result = match launch {
             Launch::Title(title) => title.run().await,
             Launch::Campaign(browser) => browser.run().await,
-            Launch::Board(data) => show_board(data, Players::HotSeat).await,
+            Launch::Board(data) => show_board(data, Players::HotSeat, None).await,
             Launch::Skirmish(setup) => setup.run().await,
         };
         if let Err(error) = result {
@@ -300,18 +300,43 @@ fn read_file(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
     fs::read(path).map_err(|error| format!("could not read {} ({error})", path.display()).into())
 }
 
-async fn show_board(mut data: BoardData, players: Players) -> Result<(), Box<dyn Error>> {
-    if let Some(checkpoint) = data.restore.as_mut()
-        && !checkpoint.watch_replay
-        && let Some(browser) = checkpoint.campaign.take()
-    {
-        let route = checkpoint.replay_roster.take().ok_or("Missing incoming campaign roster")?;
-        return browser.play_route(data, route, players).await;
-    }
-    play_board(data, players, None).await.map(|_| ())
+type LoadedGame = (Box<BoardData>, Players);
+
+enum BoardExit {
+    Finished(Option<String>),
+    Load(LoadedGame),
 }
 
-async fn play_board(mut data: BoardData, players: Players, journey: Option<(&campaign_browser::Browser, &mut engine_lite::fixed_match::carryover::CampaignCarryover)>) -> Result<Option<String>, Box<dyn Error>> {
+async fn show_board(mut data: BoardData, mut players: Players,
+    mut initial_route: Option<(&campaign_browser::Browser, engine_lite::fixed_match::carryover::CampaignCarryover)>,
+) -> Result<(), Box<dyn Error>> {
+    loop {
+        let restored = data.restore.as_mut().map(saved_game::Restore::take_campaign).transpose()?.flatten();
+        let fresh = initial_route.take();
+        let mut journey = match restored {
+            Some((ref browser, roster)) => Some((browser, roster)),
+            None => fresh,
+        };
+        loop {
+            let current = journey.as_mut().map(|(browser, roster)| (*browser, roster));
+            match play_board(data, players, current).await? {
+                BoardExit::Finished(None) => return Ok(()),
+                BoardExit::Finished(Some(next)) => {
+                    let (browser, roster) = journey.as_mut().ok_or("Missing campaign route")?;
+                    data = browser.board(&next, roster)?;
+                    next_frame().await;
+                }
+                BoardExit::Load((board, controllers)) => {
+                    data = *board;
+                    players = controllers;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+async fn play_board(mut data: BoardData, players: Players, journey: Option<(&campaign_browser::Browser, &mut engine_lite::fixed_match::carryover::CampaignCarryover)>) -> Result<BoardExit, Box<dyn Error>> {
     frame_trace::mark("board_enter");
     let (browser, mut carryover) = journey.unzip();
     let campaign = browser.is_some();
@@ -349,7 +374,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
     if let Some(checkpoint) = restore {
         if replay_route.is_some() || checkpoint.watch_replay {
             replay_viewer::watch(&mut session, &checkpoint.events, &data, &mut art, &mut camera).await?;
-            return Ok(None);
+            return Ok(BoardExit::Finished(None));
         }
         if let Some((lesson, hints)) = data.lesson.as_mut().zip(checkpoint.tutorial_hints) {
             lesson.resume(&mut session, &checkpoint.events, hints, &data.wesnoth_root, &mut locale)?;
@@ -483,7 +508,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             Some(map_menus::Command::ZoomIn) => camera.step_zoom(true),
             Some(map_menus::Command::ZoomOut) => camera.step_zoom(false),
             Some(map_menus::Command::ZoomDefault) => camera.toggle_default_zoom(),
-            Some(map_menus::Command::Quit) => return Ok(None),
+            Some(map_menus::Command::Quit) => return Ok(BoardExit::Finished(None)),
             Some(map_menus::Command::Undo) => {
                 let restart = || -> Result<_, Box<dyn Error>> {
                     let mut route = opening_roster.as_ref()
@@ -539,7 +564,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         }
         if !input_blocked && is_key_pressed(KeyCode::Escape) {
             if menu.take().is_none() {
-                return Ok(None);
+                return Ok(BoardExit::Finished(None));
             }
         }
         if !input_blocked && is_mouse_button_pressed(MouseButton::Right) {
@@ -655,7 +680,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             || clicked && button.is_some_and(|bounds| bounds.contains(pointer)))
         {
             if let Some(route) = carryover.as_deref_mut() { session.store_campaign_survivors(route); }
-            return Ok(next.map(str::to_owned));
+            return Ok(BoardExit::Finished(next.map(str::to_owned)));
         }
         let menu_action = menu.as_mut().filter(|_| !input_blocked).and_then(|menu| {
             let area = render::menu_area();
@@ -861,8 +886,10 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             },
         );
         if let Some(dialog) = battle_dialog {
-            if let Err(error) = battle_dialogs.show(dialog, &data, session.observation(), &mut locale).await {
-                message = Some(error.to_string());
+            match battle_dialogs.show(dialog, &data, session.observation(), &mut locale).await {
+                Ok(Some(game)) => return Ok(BoardExit::Load(game)),
+                Ok(None) => {}
+                Err(error) => message = Some(error.to_string()),
             }
             if dialog == title_screen::BattleDialog::Preferences {
                 top_art.update_shortcuts(battle_dialogs.displayed_shortcuts());
@@ -963,7 +990,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             end_report_shown = true;
             if scenario_report::show(&data.wesnoth_root,&session,campaign).await {
                 if let Some(route) = carryover.as_deref_mut() { session.store_campaign_survivors(route); }
-                return Ok(if campaign { session.next_scenario().map(str::to_owned) } else { None });
+                return Ok(BoardExit::Finished(if campaign { session.next_scenario().map(str::to_owned) } else { None }));
             }
         }
         next_frame().await;

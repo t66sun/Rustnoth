@@ -52,6 +52,7 @@ impl Command {
                 BattleDialog::Achievements => "achievements",
                 BattleDialog::Preferences => "preferences",
                 BattleDialog::Help => "help",
+                BattleDialog::Load => "load",
             }, dialog.label()),
             Self::ZoomIn => ("zoomin", "Zoom In"),
             Self::ZoomOut => ("zoomout", "Zoom Out"),
@@ -155,6 +156,7 @@ pub(super) fn available(objectives: bool, units: bool, can_cycle: bool, actions:
     commands.push(Command::Dialog(BattleDialog::Achievements));
     if units { commands.push(Command::UnitList); }
     commands.extend([
+        Command::Dialog(BattleDialog::Load),
         Command::Save,
         Command::Dialog(BattleDialog::Preferences),
         Command::Dialog(BattleDialog::Help),
@@ -509,9 +511,9 @@ mod tests {
         use BattleDialog::*;
         use Command::*;
         assert_eq!(items(Group::Menu, &available(true, true, true, &[])),
-            [Objectives, Dialog(Achievements), UnitList, Save, Dialog(Preferences), Dialog(Help), Quit]);
+            [Objectives, Dialog(Achievements), UnitList, Dialog(Load), Save, Dialog(Preferences), Dialog(Help), Quit]);
         assert_eq!(items(Group::Menu, &available(false, false, false, &[])),
-            [Dialog(Achievements), Save, Dialog(Preferences), Dialog(Help), Quit]);
+            [Dialog(Achievements), Dialog(Load), Save, Dialog(Preferences), Dialog(Help), Quit]);
     }
 
     #[test]
