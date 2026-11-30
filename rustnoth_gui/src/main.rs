@@ -383,7 +383,8 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
     let mut end_report_shown = false;
     // Replay playback returns above. Read the award from the original scenario.
     let mut tutorial_award = data.lesson.as_ref().and_then(|lesson| lesson.victory_award).or(data.tutorial_award);
-    let top_art = map_menus::Art::new(&data.wesnoth_root);
+    let mut top_art = map_menus::Art::new(&data.wesnoth_root, &locale, art.font.as_ref());
+    top_art.update_shortcuts(battle_dialogs.displayed_shortcuts());
     let mut top_menu = map_menus::State::default();
     // Combat plays after the action is committed. Keep the controls the viewer
     // last saw until the final strike or a skip returns to the updated board.
@@ -428,10 +429,11 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 commands.push(map_menus::Command::Describe(at));
             }
         }
+        top_art.prepare(&commands, &locale, art.font.as_ref());
         let can_open_context = session.observation().is_some() && hovered.is_some() && selection.unit().is_none() && menu.is_none()
             && session.enemy_reach().is_none();
         let auto_objectives = !walking && session.has_objective_notice();
-        let mut top = if walking || dialogue_open || auto_objectives { map_menus::Response {handled:false,command:None} } else { top_menu.input(&commands, can_open_context) };
+        let mut top = if walking || dialogue_open || auto_objectives { map_menus::Response {handled:false,command:None} } else { top_menu.input(&commands, can_open_context, &top_art) };
         let keyboard_order = !walking && !dialogue_open && !auto_objectives && !top.handled && menu.is_none();
         if keyboard_order && let Some(command) = map_menus::order_shortcut(&commands, is_key_pressed, is_key_down) {
             top = map_menus::Response { handled: true, command: Some(command) };
@@ -804,7 +806,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                     || label == end_label && end_turn::modifier_down() && is_key_down(KeyCode::Space);
                 render::draw_turn_button(bounds, highlighted, enabled, art, label);
             }
-            top_menu.draw(&top_art, art.font.as_ref(), &commands);
+            top_menu.draw(&top_art, art.font.as_ref(), &commands, layout.is_some_and(|l| l.tile_size() == 72.));
         };
         if let Some(fight) = session.take_combat() && camera.layout().is_some() {
             frame_trace::input("animation_begin");
@@ -863,6 +865,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 message = Some(error.to_string());
             }
             if dialog == title_screen::BattleDialog::Preferences {
+                top_art.update_shortcuts(battle_dialogs.displayed_shortcuts());
                 art.show_grid = display_preferences::grid()?;
                 art.speed = display_preferences::speed::Speed::load()?;
                 notify_turn = display_preferences::turn_dialog()?;

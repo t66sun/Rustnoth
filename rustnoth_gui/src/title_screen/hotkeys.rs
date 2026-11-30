@@ -57,48 +57,57 @@ pub(super) struct Bindings {
     path: PathBuf,
 }
 
+pub(crate) fn native_bindings(source: &str, mut register: impl FnMut(&str, String)) {
+    let apple = cfg!(target_os="macos");
+    let mut active = true;
+    let mut in_block = false;
+    let mut id = "";
+    let mut key = "";
+    let mut mods = 0;
+    for line in source.lines().map(str::trim) {
+        match line {
+            "#ifdef APPLE" => active = apple,
+            "#ifdef ANDROID" => active = cfg!(target_os = "android"),
+            "#ifndef APPLE" => active = !apple,
+            "#else" => active = !active,
+            "#endif" => active = true,
+            _ if !active => {}
+            "[hotkey]" => { in_block = true; id = ""; key = ""; mods = 0; }
+            "[/hotkey]" => {
+                if in_block && !key.is_empty() {
+                    let key = if key == "," { "COMMA".to_owned() } else { key.to_ascii_uppercase() };
+                    let value = chord(key,mods);
+                    register(id, value);
+                }
+                in_block = false;
+            }
+            "{IF_APPLE_CMD_ELSE_CTRL}" if in_block => mods |= if apple {SUPER} else {CTRL},
+            _ if in_block => {
+                if let Some((name,value)) = line.split_once('=') {
+                    let value = value.trim().trim_matches('"');
+                    match name.trim() {
+                        "command" => id = value, "key" => key = value,
+                        "ctrl" if value=="yes" => mods |= CTRL, "alt" if value=="yes" => mods |= ALT,
+                        "shift" if value=="yes" => mods |= SHIFT, "cmd" if value=="yes" => mods |= SUPER,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 impl Bindings {
     // The installed core file uses two platform branches and one modifier macro.
     // Read only the keyboard bindings registered by the title screen.
     pub fn native(source: &str, path: PathBuf) -> Self {
         let mut defaults = vec![Vec::new(); ACTIONS.len()];
-        let apple = cfg!(target_os="macos");
-        let mut active = true;
-        let mut in_block = false;
-        let mut id = "";
-        let mut key = "";
-        let mut mods = 0;
-        for line in source.lines().map(str::trim) {
-            match line {
-                "#ifdef APPLE" => active = apple,
-                "#ifndef APPLE" => active = !apple,
-                "#else" => active = !active,
-                "#endif" => active = true,
-                _ if !active => {}
-                "[hotkey]" => { in_block = true; id = ""; key = ""; mods = 0; }
-                "[/hotkey]" => {
-                    if let Some(i) = ACTIONS.iter().position(|a| a.1 == id) && !key.is_empty() {
-                        let key = if key == "," { "COMMA".to_owned() } else { key.to_ascii_uppercase() };
-                        let value = chord(key,mods);
-                        if !defaults[i].contains(&value) { defaults[i].push(value); }
-                    }
-                    in_block = false;
-                }
-                "{IF_APPLE_CMD_ELSE_CTRL}" if in_block => mods |= if apple {SUPER} else {CTRL},
-                _ if in_block => {
-                    if let Some((name,value)) = line.split_once('=') {
-                        let value = value.trim().trim_matches('"');
-                        match name.trim() {
-                            "command" => id = value, "key" => key = value,
-                            "ctrl" if value=="yes" => mods |= CTRL, "alt" if value=="yes" => mods |= ALT,
-                            "shift" if value=="yes" => mods |= SHIFT, "cmd" if value=="yes" => mods |= SUPER,
-                            _ => {}
-                        }
-                    }
-                }
-                _ => {}
+        native_bindings(source, |id, key| {
+            if let Some(i) = ACTIONS.iter().position(|a| a.1 == id) && !defaults[i].contains(&key) {
+                defaults[i].push(key);
             }
-        }
+        });
         Self { keys: defaults.clone(), defaults, path }
     }
 
