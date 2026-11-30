@@ -13,7 +13,6 @@ const CONTROLS: [(Option<MiniLayer>, &str, &str); 6] = [
 ];
 
 pub(crate) struct Buttons {
-    previous_zoom: f32,
     backgrounds: [Option<Texture2D>; 4],
     icons: [[Option<Texture2D>; 3]; 6],
 }
@@ -39,7 +38,6 @@ impl Buttons {
         let images = root.join("images");
         let read = |path: String| render::load_texture(&images.join(path), None);
         Self {
-            previous_zoom: 36.,
             backgrounds: ["", "-active", "-pressed", "-active-pressed"].map(|state|
                 read(format!("buttons/button_square/button_square_25{state}.png"))),
             icons: CONTROLS.map(|(_, id, _)| ["", "-active", "-pressed"].map(|state|
@@ -73,12 +71,8 @@ impl Buttons {
         let Some(index) = clicked.or_else(|| zoom_key.then_some(0)) else { return Ok(false) };
         if let Some(layer) = CONTROLS[index].0 {
             mini.toggle(layer)?;
-        } else if let Some([x, y, zoom]) = camera.checkpoint() {
-            let target = if default_zoom(zoom) { self.previous_zoom } else {
-                self.previous_zoom = zoom;
-                72.
-            };
-            camera.restore([x, y, target]);
+        } else {
+            camera.toggle_default_zoom();
         }
         Ok(true)
     }
