@@ -179,7 +179,7 @@ pub struct BoardArt {
     linger: Option<Texture2D>,
     pub(super) linger_color: Option<[i32; 3]>,
     cover: CoverTiles,
-    team_colors: Option<TeamColors>,
+    pub(super) team_colors: Option<TeamColors>,
     pub(super) font: Option<Font>,
     dialogue_font: Option<Font>,
     tutorial_hint: tutorial_hint::Art,

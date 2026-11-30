@@ -164,6 +164,11 @@ impl<'rules> Session<'rules> {
 
     pub fn economy(&self) -> Option<engine_lite::income::EconomyReport> { self.economy }
 
+    pub fn side_status(&self) -> Vec<engine_lite::fixed_match::status_table::SideStatus> {
+        self.observation().map(|v| self.game.status_table(v, |side| self.players.controller(&self.game, side)))
+            .unwrap_or_default()
+    }
+
     pub fn history(&self) -> &[crate::save_replay::Event] { &self.history }
 
     pub fn has_unused_unit(&self, unmoved_only: bool) -> bool {

@@ -14,6 +14,7 @@ enum Group {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Command {
     Objectives,
+    StatusTable,
     UnitList,
     Dialog(BattleDialog),
     Save,
@@ -39,6 +40,7 @@ impl Command {
         match self {
             Self::UnitList => ("unitlist", "Unit List"),
             Self::Objectives => ("objectives", "Objectives"),
+            Self::StatusTable => ("statustable", "Status Table"),
             Self::Save => ("save", "Save Game"),
             Self::Quit => ("quit", "Quit to Menu"),
             Self::NextUnit => ("cycle", "Next Unit"),
@@ -153,6 +155,7 @@ pub(super) fn available(objectives: bool, units: bool, can_cycle: bool, actions:
         commands.push(Command::Objectives)
     }
     commands.push(Command::Dialog(BattleDialog::Achievements));
+    commands.push(Command::StatusTable);
     if units { commands.push(Command::UnitList); }
     commands.extend([
         Command::Save,
@@ -207,6 +210,8 @@ pub(super) fn order_shortcut(commands: &[Command], pressed: impl Fn(KeyCode) -> 
         Command::NextUnit
     } else if !shift && !alt && recruit_mod && pressed(R) {
         Command::Recruit
+    } else if !shift && alt && !ctrl && !cmd && pressed(S) {
+        Command::StatusTable
     } else if !shift && alt && !ctrl && !cmd && pressed(R) {
         Command::Recall
     } else {
@@ -220,7 +225,7 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
         .iter()
         .copied()
         .filter(|c| match group {
-            Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::UnitList | Command::Save | Command::Quit),
+            Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::StatusTable | Command::UnitList | Command::Save | Command::Quit),
             Group::Actions => matches!(c, Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::ShowEnemyMoves),
             Group::Context => matches!(c, Command::Undo | Command::Describe(_) | Command::RecruitAt(_) | Command::RecallAt(_)),
         })
@@ -509,9 +514,10 @@ mod tests {
         use BattleDialog::*;
         use Command::*;
         assert_eq!(items(Group::Menu, &available(true, true, true, &[])),
-            [Objectives, Dialog(Achievements), UnitList, Save, Dialog(Preferences), Dialog(Help), Quit]);
+            [Objectives, Dialog(Achievements), StatusTable, UnitList, Save, Dialog(Preferences), Dialog(Help), Quit]);
         assert_eq!(items(Group::Menu, &available(false, false, false, &[])),
-            [Dialog(Achievements), Save, Dialog(Preferences), Dialog(Help), Quit]);
+            [Dialog(Achievements), StatusTable, Save, Dialog(Preferences), Dialog(Help), Quit]);
+        assert_eq!(order_shortcut(&[StatusTable], |key| key == KeyCode::S, |key| key == KeyCode::LeftAlt), Some(StatusTable));
     }
 
     #[test]
