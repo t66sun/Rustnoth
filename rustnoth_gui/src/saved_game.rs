@@ -258,7 +258,7 @@ pub(super) fn load(slot: &Slot, root: &Path) -> Result<(BoardData, Players), Box
         data.turn_series = series;
     }
     match fs::read(dir.join("labels.cfg")) {
-        Ok(bytes) => data.labels.restore(&wml::parse(bytes)?),
+        Ok(bytes) => data.labels.restore(&wml::parse(bytes)?, events.len())?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }

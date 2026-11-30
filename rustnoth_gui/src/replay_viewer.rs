@@ -5,12 +5,17 @@ use std::{error::Error, io, path::Path};
 
 /// Replays have an incoming campaign roster, and always begin before their first command.
 pub(super) async fn watch(session: &mut Session<'_>, events: &[Event], data: &BoardData,
+    labels: &mut crate::map_labels::Labels, locale: &mut crate::title_screen::locale::Locale,
     art: &mut render::BoardArt, camera: &mut BoardCamera, mut lesson: Option<&mut crate::tutorial::Lesson>) -> Result<(), Box<dyn Error>> {
     let load = |file: &str| data.assets.resolve_image(Path::new(file)).and_then(|p| render::load_texture(&p, None));
     let panel = load("themes/editor/classic/toolbar.png");
     let frame = load("buttons/button_square/button_square_30.png");
     let icons = ["play", "pause", "play_move"].map(|name| load(&format!("icons/action/{name}_30.png")));
+    let mut label_edits = labels.begin_playback();
+    labels.localize(&data.wesnoth_root, locale);
+    let total = events.len() + label_edits.len();
     let mut cursor = 0;
+    let mut shown = 0;
     let mut playing = false;
     let mut next = 0.;
     let mut minimap_drag = render::minimap::Drag::default();
@@ -45,7 +50,7 @@ pub(super) async fn watch(session: &mut Session<'_>, events: &[Event], data: &Bo
             handled || !map_input
         });
         minimap_drag.release_if_unheld(is_mouse_button_down);
-        let status = format!("Replay {cursor}/{}   ·   Space: play/pause   ·   Right: next move   ·   Esc: close",events.len());
+        let status = format!("Replay {shown}/{total}   ·   Space: play/pause   ·   Right: next move   ·   Esc: close");
         let mut step = is_key_pressed(KeyCode::Right);
         if is_key_pressed(KeyCode::Space) { playing = !playing; }
         render::draw(session.state(),session.observation(),camera.layout(),art,render::MovementView {
@@ -53,6 +58,7 @@ pub(super) async fn watch(session: &mut Session<'_>, events: &[Event], data: &Bo
             hold_map_hover: camera.dragging(),
             actions: &[], message: Some(&status), assets: &data.assets, menu: None,
         }, |art| {
+            if let (Some(view), Some(layout)) = (view, camera.layout()) { labels.draw(art, view, layout); }
             if let Some(tex) = &panel {
                 let mut x = viewport.x;
                 while x < viewport.x + viewport.width {
@@ -80,14 +86,19 @@ pub(super) async fn watch(session: &mut Session<'_>, events: &[Event], data: &Bo
             Some(2) => step = true,
             _ => {}
         }
-        if (step || playing && get_time() >= next) && let Some(event) = events.get(cursor) {
-            if let Some(lesson) = lesson.as_deref_mut() { lesson.replay_event(session,event)?; }
-            else { event.apply(session)?; }
-            cursor += 1;
+        if (step || playing && get_time() >= next) && shown < total {
+            if labels.play_due_edit(&mut label_edits, session.history().len()) {
+                labels.localize(&data.wesnoth_root, locale);
+            } else if let Some(event) = events.get(cursor) {
+                if let Some(lesson) = lesson.as_deref_mut() { lesson.replay_event(session,event)?; }
+                else { event.apply(session)?; }
+                cursor += 1;
+            }
+            shown += 1;
             next = get_time() + 0.65;
             if let Some(view) = session.observation() { art.load(view, &data.assets, session); }
         }
-        if cursor == events.len() { playing = false; }
+        if shown == total { playing = false; }
         next_frame().await;
     }
 }

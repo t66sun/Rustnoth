@@ -1,5 +1,6 @@
 //! Persistent battlefield labels. Team labels take precedence over global labels at the same hex.
 mod settings;
+mod replay;
 use crate::map_menus::Command;
 use crate::{render::{self, BoardArt}, title_screen::locale::Locale};
 use engine_lite::{hex::Hex, observation::{Observation, ObservedTile}, wml::{Node, Value}};
@@ -71,6 +72,9 @@ pub(super) struct Labels {
     hidden: BTreeSet<settings::Category>,
     entries: BTreeMap<Hex, BTreeMap<String, Label>>,
     modified: bool,
+    opening: Node,
+    timeline: Vec<replay::TimedEdit>,
+    replay_skip: usize,
 }
 
 impl Labels {
@@ -91,6 +95,7 @@ impl Labels {
             }
         }
         labels.read_entries(scenario);
+        labels.opening = labels.entries_config();
         labels
     }
 
@@ -109,17 +114,12 @@ impl Labels {
         }
     }
 
-    pub fn checkpoint(&self) -> Option<Node> {
-        self.modified.then(|| Node {
+    fn entries_config(&self) -> Node {
+        Node {
             children: self.entries.values().flat_map(|labels| labels.values())
                 .map(|label| ("label".into(), label.config.clone())).collect(),
             ..Default::default()
-        })
-    }
-
-    pub fn restore(&mut self, saved: &Node) {
-        self.read_entries(saved);
-        self.modified = true;
+        }
     }
 
     fn team(&self, side: usize) -> &str {
@@ -139,14 +139,18 @@ impl Labels {
         self.current(at, view).map_or("", |label| &label.text)
     }
 
-    pub fn place(&mut self, at: Hex, view: &Observation, team_only: bool, text: String, side_color: Color) {
+    pub fn place(&mut self, at: Hex, view: &Observation, team_only: bool, text: String, side_color: Color, step: usize) {
         if !self.editable(at, view) { return; }
         let team = if team_only { self.team(view.side).to_owned() } else { String::new() };
         let group = self.entries.entry(at).or_default();
         if group.get(&team).is_some_and(|label| label.immutable) { return; }
         if text.is_empty() {
-            self.modified |= group.remove(&team).is_some();
+            let removed = group.remove(&team);
             if group.is_empty() { self.entries.remove(&at); }
+            if let Some(mut old) = removed {
+                set(&mut old.config, "text", "");
+                self.record(step, replay::Edit::Place(old.config));
+            }
             return;
         }
         let color = if team_only { LABEL_BLUE } else { side_color };
@@ -160,18 +164,22 @@ impl Labels {
         set(&mut cfg, "color", format!("{r},{g},{b}"));
         set(&mut cfg, "team_name", &team);
         set(&mut cfg, "immutable", "no");
-        group.insert(team, Label { at, text, config: cfg, immutable: false, in_fog: true,
+        group.insert(team, Label { at, text, config: cfg.clone(), immutable: false, in_fog: true,
             in_shroud: false, color, painted: Default::default() });
-        self.modified = true;
+        self.record(step, replay::Edit::Place(cfg));
     }
 
-    pub fn clear(&mut self, side: usize) {
+    pub fn clear(&mut self, side: usize, step: usize) {
+        self.clear_entries(side);
+        self.record(step, replay::Edit::Clear(side));
+    }
+
+    fn clear_entries(&mut self, side: usize) {
         let team = self.team(side).to_owned();
         self.entries.retain(|_, group| {
             group.retain(|key, label| label.immutable || !key.is_empty() && *key != team);
             !group.is_empty()
         });
-        self.modified = true;
     }
 
     pub fn draw(&self, art: &BoardArt, view: &Observation, layout: &BoardLayout) {
@@ -224,20 +232,20 @@ mod tests {
         let locked = Hex { x: 0, y: 0 };
         let at = Hex { x: 2, y: 0 };
         assert!(!labels.editable(locked, &a));
-        labels.place(locked, &a, false, "overwrite".into(), RED);
-        labels.place(at, &a, false, "bridge".into(), RED);
-        labels.place(at, &a, true, "hold".into(), RED);
-        labels.place(at, &b, true, "attack".into(), BLUE);
+        labels.place(locked, &a, false, "overwrite".into(), RED, 0);
+        labels.place(at, &a, false, "bridge".into(), RED, 0);
+        labels.place(at, &a, true, "hold".into(), RED, 0);
+        labels.place(at, &b, true, "attack".into(), BLUE, 0);
         assert_eq!(labels.text(at, &a), "hold");
         assert_eq!(labels.text(at, &b), "attack");
-        labels.place(at, &a, true, String::new(), RED);
+        labels.place(at, &a, true, String::new(), RED, 0);
         assert_eq!(labels.text(at, &a), "bridge");
-        labels.clear(1);
+        labels.clear(1, 0);
 
         let mut output = Vec::new();
         engine_lite::wml_emit::write_translatable_config(&mut output, &labels.checkpoint().unwrap()).unwrap();
         let mut resumed = Labels::new(&cfg);
-        resumed.restore(&wml::parse(output).unwrap());
+        resumed.restore(&wml::parse(output).unwrap(), 0).unwrap();
         assert_eq!(resumed.text(locked, &a), "Citadel");
         assert_eq!(resumed.text(at, &a), "");
         assert_eq!(resumed.text(at, &b), "attack");
@@ -256,8 +264,8 @@ mod tests {
         let castle = Hex { x: 0, y: 0 };
         let team = Hex { x: 0, y: 1 };
         let public = Hex { x: 1, y: 1 };
-        labels.place(team, &player, true, "Meet here".into(), RED);
-        labels.place(public, &player, false, "Bridge".into(), RED);
+        labels.place(team, &player, true, "Meet here".into(), RED, 0);
+        labels.place(public, &player, false, "Bridge".into(), RED, 0);
 
         let places = Named("Places".into());
         let rows = vec![places.clone(), Side(1), Team];
@@ -298,6 +306,51 @@ mod tests {
     }
 
     #[test]
+    fn replay_steps_show_each_edit_to_the_viewing_team_and_keep_the_old_slot_snapshot() {
+        let original = wml::parse("[side]\nteam_name=A\n[/side]\n[side]\nteam_name=B\n[/side]\n[label]\nx=1\ny=1\ntext=Keep\n[/label]").unwrap();
+        let mut labels = Labels::new(&original);
+        let at = Hex { x: 2, y: 0 };
+        let a = view(1);
+        let b = view(2);
+        labels.place(at, &a, false, "Rally".into(), RED, 1);
+        labels.place(at, &a, true, "Secret".into(), RED, 1);
+        labels.place(at, &a, true, "North".into(), RED, 2);
+        labels.place(at, &a, true, String::new(), RED, 2);
+        labels.clear(a.side, 3);
+
+        let mut serialized = Vec::new();
+        engine_lite::wml_emit::write_translatable_config(&mut serialized, &labels.checkpoint().unwrap()).unwrap();
+        let mut reopened = Labels::new(&original);
+        reopened.restore(&wml::parse(serialized).unwrap(), 3).unwrap();
+        let mut changes = reopened.begin_playback();
+        assert!(!reopened.play_due_edit(&mut changes, 0));
+        assert_eq!(reopened.text(at, &a), "");
+        assert!(reopened.play_due_edit(&mut changes, 1));
+        assert_eq!(reopened.text(at, &b), "Rally");
+        assert!(reopened.play_due_edit(&mut changes, 1));
+        assert_eq!(reopened.text(at, &a), "Secret");
+        assert_eq!(reopened.text(at, &b), "Rally");
+        assert!(!reopened.play_due_edit(&mut changes, 1));
+        assert!(reopened.play_due_edit(&mut changes, 2));
+        assert_eq!(reopened.text(at, &a), "North");
+        assert!(reopened.play_due_edit(&mut changes, 2));
+        assert_eq!(reopened.text(at, &a), "Rally");
+        assert!(reopened.play_due_edit(&mut changes, 3));
+        assert_eq!(reopened.text(at, &a), "");
+        assert_eq!(reopened.text(Hex { x: 0, y: 0 }, &a), "Keep");
+        assert!(changes.is_empty());
+
+        let legacy = wml::parse("[label]\nx=3\ny=1\ntext=Old save\nimmutable=no\n[/label]").unwrap();
+        reopened.restore(&legacy, 7).unwrap();
+        assert_eq!(reopened.text(at, &b), "Old save");
+        let mut old_changes = reopened.begin_playback();
+        assert!(!reopened.play_due_edit(&mut old_changes, 6));
+        assert_eq!(reopened.text(at, &b), "");
+        assert!(reopened.play_due_edit(&mut old_changes, 7));
+        assert_eq!(reopened.text(at, &b), "Old save");
+    }
+
+    #[test]
     fn map_labels_reopen_from_a_saved_game_slot() {
         use crate::{BoardData, saved_game};
         use rustnoth_gui::session::Players;
@@ -309,7 +362,7 @@ mod tests {
         let mut board = BoardData::from_source(source, b"[units]\n[/units]", temp.clone(), temp.clone(), 17).unwrap();
         let player = view(1);
         let at = Hex { x: 1, y: 1 };
-        board.labels.place(at, &player, true, "北岸".into(), RED);
+        board.labels.place(at, &player, true, "北岸".into(), RED, 0);
         saved_game::save(&temp, "Label", &board, Players::HotSeat, None, &[], None, None, None).unwrap();
         drop(board);
         let (loaded, _) = saved_game::load(&saved_game::slots(&temp).unwrap()[0], &temp).unwrap();
