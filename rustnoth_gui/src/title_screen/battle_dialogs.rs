@@ -1,0 +1,86 @@
+//! Battle entry points for dialogs shared with the title screen.
+use super::{achievements, hotkeys, locale::Locale, preferences, Command, DialogArt};
+use crate::{dialog::Backdrop, BoardData};
+use engine_lite::observation::Observation;
+use macroquad::prelude::*;
+use std::{error::Error, io, path::Path};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BattleDialog { Achievements, Preferences, Help }
+
+impl BattleDialog {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Achievements => Command::Achievements.label(),
+            Self::Preferences => Command::Preferences.label(),
+            Self::Help => Command::Help.label(),
+        }
+    }
+}
+
+pub(crate) struct BattleDialogs {
+    bindings: io::Result<hotkeys::Bindings>,
+}
+
+impl BattleDialogs {
+    pub fn new(root: &Path) -> Self {
+        Self { bindings: hotkeys::Bindings::load(root) }
+    }
+
+    pub fn shortcut(&self) -> Option<BattleDialog> {
+        let keys = self.bindings.as_ref().ok()?;
+        Self::bound_dialog(keys, &hotkeys::pressed()?)
+    }
+
+    pub fn displayed_shortcuts(&self) -> impl Iterator<Item = (&'static str, String)> + '_ {
+        self.bindings.as_ref().ok().into_iter().flat_map(|keys| {
+            hotkeys::ACTIONS.iter().enumerate().map(|(index, &(_, id, _))| (id, keys.display(index)))
+        })
+    }
+
+    fn bound_dialog(keys: &hotkeys::Bindings, pressed: &str) -> Option<BattleDialog> {
+        match keys.shortcut(pressed, &[Command::Achievements, Command::Preferences, Command::Help])? {
+            Command::Achievements => Some(BattleDialog::Achievements),
+            Command::Preferences => Some(BattleDialog::Preferences),
+            Command::Help => Some(BattleDialog::Help),
+            _ => None,
+        }
+    }
+
+    pub async fn show(&mut self, dialog: BattleDialog, data: &BoardData, view: Option<&Observation>,
+        locale: &mut Locale) -> Result<(), Box<dyn Error>> {
+        if dialog == BattleDialog::Help {
+            return super::show_board_help(data, view, None, locale).await;
+        }
+        let root = &data.wesnoth_root;
+        let board = Backdrop::capture(FilterMode::Nearest);
+        let behind = |w, h| draw_texture_ex(board.texture(), 0., 0., WHITE, DrawTextureParams {
+            dest_size: Some(vec2(w,h)), flip_y: true, ..Default::default()
+        });
+        let art = DialogArt::load(root, Locale::load(root, locale.selected.clone())?)?;
+        next_frame().await;
+        match dialog {
+            BattleDialog::Achievements => achievements::show(root, &art, behind).await,
+            BattleDialog::Preferences => {
+                let keys = self.bindings.as_mut().map_err(|error| error.to_string())?;
+                preferences::show(root, &art, keys, behind).await
+            }
+            BattleDialog::Help => unreachable!(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn battle_shortcuts_follow_bindings_only_for_shared_dialogs() {
+        let bindings = hotkeys::Bindings::native(
+            "[hotkey]\ncommand=help\nkey=F1\n[/hotkey]\n[hotkey]\ncommand=preferences\nkey=p\nctrl=yes\n[/hotkey]\n[hotkey]\ncommand=changelanguage\nkey=l\n[/hotkey]", Default::default());
+        assert_eq!(BattleDialogs::bound_dialog(&bindings, "F1"), Some(BattleDialog::Help));
+        assert_eq!(BattleDialogs::bound_dialog(&bindings, "Ctrl+P"), Some(BattleDialog::Preferences));
+        assert_eq!(BattleDialogs::bound_dialog(&bindings, "P"), None);
+        assert_eq!(BattleDialogs::bound_dialog(&bindings, "L"), None);
+    }
+}

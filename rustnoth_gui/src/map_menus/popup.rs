@@ -106,6 +106,7 @@ pub(in crate) struct Art {
     buttons: [[Option<Texture2D>; 3]; 2],
     background: Option<Texture2D>,
     focus: Option<Texture2D>,
+    default_zoom_icon: Option<Texture2D>,
     bindings: HashMap<String, String>,
     entries: HashMap<&'static str, Entry>,
 }
@@ -138,13 +139,21 @@ impl Art {
         let texture = |name: &str| crate::render::load_texture(&images.join("dialogs").join(name), None);
         let background = texture("menu-background.png");
         let focus = texture("selection-background.png");
-        Self { root: images, fonts, button_text, buttons, background,
+        let default_zoom_icon = crate::render::load_texture(&images.join("icons/action/zoomdefault_25-pressed.png"), None);
+        Self { root: images, fonts, button_text, buttons, background, default_zoom_icon,
             focus, entries: HashMap::new(),
             bindings: bindings(&fs::read_to_string(root.join("data/core/hotkeys.cfg")).unwrap_or_default()) }
     }
 
+    pub(crate) fn update_shortcuts(&mut self, keys: impl Iterator<Item = (&'static str, String)>) {
+        for (id, shortcut) in keys {
+            self.bindings.insert(id.to_owned(), shortcut.to_lowercase());
+            self.entries.remove(id);
+        }
+    }
+
     pub(crate) fn prepare(&mut self, commands: &[Command], locale: &Locale, fallback: Option<&Font>) {
-        for command in commands {
+        for command in commands.iter().chain(&Command::ZOOM) {
             let (id, msgid) = command.metadata();
             self.entries.entry(id).or_insert_with(|| Entry {
                 icon: crate::render::load_texture(&self.root.join(format!("icons/action/{id}_25.png")), None),
@@ -183,7 +192,7 @@ impl Art {
     }
 
     pub(super) fn draw_popup(&self, commands: &[Command], layout: Layout, focus: Option<usize>,
-                             keyboard_focus: bool, first: usize, font: Option<&Font>) {
+                             keyboard_focus: bool, first: usize, default_zoom: bool, font: Option<&Font>) {
         let r = layout.frame;
         let s = layout.scale;
         fill(r, Color::from_rgba(114,79,46,255));
@@ -203,7 +212,8 @@ impl Art {
                 fill(r, Color::from_rgba(0,0,0,89));
             }
             let item = &self.entries[cmd.metadata().0];
-            if let Some(icon) = &item.icon {
+            let icon = if *cmd == Command::ZoomDefault && default_zoom { self.default_zoom_icon.as_ref() } else { None };
+            if let Some(icon) = icon.or(item.icon.as_ref()) {
                 draw_texture_ex(icon, r.x+5.*s, (r.center().y-9.*s).floor(), WHITE, DrawTextureParams {
                     source: Some(Rect::new(3.,3.,18.,18.)), dest_size: Some(vec2(18.*s,18.*s)), ..Default::default()
                 });

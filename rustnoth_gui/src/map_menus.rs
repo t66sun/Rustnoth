@@ -1,4 +1,5 @@
 //! Top-level Menu and Actions buttons from the default battlefield theme.
+use crate::title_screen::BattleDialog;
 use engine_lite::{fixed_match::Action, hex::Hex, observation::Observation};
 use macroquad::prelude::*;
 mod popup;
@@ -14,18 +15,24 @@ enum Group {
 pub(super) enum Command {
     Objectives,
     UnitList,
+    Dialog(BattleDialog),
     Save,
     Quit,
     NextUnit,
     ShowEnemyMoves,
     Recruit,
     RecruitAt(Hex),
+    RecallAt(Hex),
     Describe(Hex),
     Disband,
     Recall,
     Undo,
+    ZoomIn,
+    ZoomOut,
+    ZoomDefault,
 }
 impl Command {
+    const ZOOM: [Self; 3] = [Self::ZoomIn, Self::ZoomOut, Self::ZoomDefault];
     // The installed hotkeys.cfg and action images use these command IDs.
     // The descriptions are msgids in the wesnoth-lib translation catalog.
     fn metadata(self) -> (&'static str, &'static str) {
@@ -37,17 +44,24 @@ impl Command {
             Self::NextUnit => ("cycle", "Next Unit"),
             Self::ShowEnemyMoves => ("showenemymoves", "Show Enemy Moves"),
             Self::Recruit | Self::RecruitAt(_) => ("recruit", "Recruit"),
-            Self::Recall => ("recall", "Recall"),
+            Self::Recall | Self::RecallAt(_) => ("recall", "Recall"),
             Self::Describe(_) => ("describeunit", "Unit Type Description"),
             Self::Disband => ("", "Dismiss veteran"),
             Self::Undo => ("undo", "Undo"),
+            Self::Dialog(dialog) => (match dialog {
+                BattleDialog::Achievements => "achievements",
+                BattleDialog::Preferences => "preferences",
+                BattleDialog::Help => "help",
+            }, dialog.label()),
+            Self::ZoomIn => ("zoomin", "Zoom In"),
+            Self::ZoomOut => ("zoomout", "Zoom Out"),
+            Self::ZoomDefault => ("zoomdefault", "Default Zoom"),
         }
     }
 }
 #[derive(Default)]
 pub(super) struct State {
     open: Option<Group>,
-    recruit_at: Option<(Hex, Vec2)>,
     cursor: Option<usize>,
     keyboard_focus: bool,
     first: usize,
@@ -55,6 +69,7 @@ pub(super) struct State {
     pressed_row: bool,
     last_pointer: Option<Vec2>,
     context_target: Vec2,
+    right_pressed_on_map: bool,
 }
 pub(super) struct Response {
     pub handled: bool,
@@ -106,6 +121,15 @@ pub(super) fn next_unit(view: &Observation, selected: Option<Hex>) -> Option<Hex
     Some(first)
 }
 
+pub(super) fn castle_commands(commands: &mut Vec<Command>, target: Hex, actions: &[Action]) {
+    if actions.iter().any(|action| matches!(action, Action::Recruit { to, .. } if *to == target)) {
+        commands.push(Command::RecruitAt(target));
+    }
+    if actions.iter().any(|action| matches!(action, Action::Recall { to, .. } if *to == target)) {
+        commands.push(Command::RecallAt(target));
+    }
+}
+
 // menu_handler::current_unit prefers the visible unit beneath the pointer.
 pub(super) fn described_unit(hovered: Option<Hex>, selected: Option<Hex>,
     visible: impl Fn(Hex) -> bool) -> Option<Hex> {
@@ -123,13 +147,20 @@ pub(super) fn unit_shortcut(described: Option<Hex>, down: impl Fn(KeyCode) -> bo
     }
 }
 
-pub(super) fn available(objectives: bool, units: bool, actions: &[Action]) -> Vec<Command> {
+pub(super) fn available(objectives: bool, units: bool, can_cycle: bool, actions: &[Action]) -> Vec<Command> {
     let mut commands = Vec::new();
     if objectives {
         commands.push(Command::Objectives)
     }
-    commands.push(Command::Quit);
-    if units {
+    commands.push(Command::Dialog(BattleDialog::Achievements));
+    if units { commands.push(Command::UnitList); }
+    commands.extend([
+        Command::Save,
+        Command::Dialog(BattleDialog::Preferences),
+        Command::Dialog(BattleDialog::Help),
+        Command::Quit,
+    ]);
+    if can_cycle {
         commands.push(Command::NextUnit)
     }
     for c in [Command::Recruit, Command::Recall] {
@@ -149,16 +180,62 @@ pub(super) fn enemy_moves_hotkey() -> bool {
         && ![KeyCode::LeftShift, KeyCode::RightShift, KeyCode::LeftAlt, KeyCode::RightAlt].into_iter().any(is_key_down)
 }
 
+pub(super) fn zoom_hotkey() -> Option<Command> {
+    use KeyCode::*;
+    if [LeftControl, RightControl, LeftAlt, RightAlt, LeftSuper, RightSuper].into_iter().any(is_key_down) {
+        return None;
+    }
+    if [Equal, KpAdd, KpEqual].into_iter().any(is_key_pressed) {
+        Some(Command::ZoomIn)
+    } else if !is_key_down(LeftShift) && !is_key_down(RightShift)
+        && [Minus, KpSubtract].into_iter().any(is_key_pressed) {
+        Some(Command::ZoomOut)
+    } else {
+        None
+    }
+}
+
+pub(super) fn order_shortcut(commands: &[Command], pressed: impl Fn(KeyCode) -> bool,
+    down: impl Fn(KeyCode) -> bool) -> Option<Command> {
+    use KeyCode::*;
+    let ctrl = down(LeftControl) || down(RightControl);
+    let cmd = down(LeftSuper) || down(RightSuper);
+    let alt = down(LeftAlt) || down(RightAlt);
+    let shift = down(LeftShift) || down(RightShift);
+    let recruit_mod = if cfg!(target_os = "macos") { cmd && !ctrl } else { ctrl && !cmd };
+    let order = if !shift && !alt && !ctrl && !cmd && pressed(N) {
+        Command::NextUnit
+    } else if !shift && !alt && recruit_mod && pressed(R) {
+        Command::Recruit
+    } else if !shift && alt && !ctrl && !cmd && pressed(R) {
+        Command::Recall
+    } else {
+        return None;
+    };
+    commands.contains(&order).then_some(order)
+}
+
 fn items(group: Group, commands: &[Command]) -> Vec<Command> {
-    commands
+    let mut entries: Vec<_> = commands
         .iter()
         .copied()
         .filter(|c| match group {
-            Group::Menu => matches!(c, Command::Objectives | Command::UnitList | Command::Save | Command::Quit),
+            Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::UnitList | Command::Save | Command::Quit),
             Group::Actions => matches!(c, Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::ShowEnemyMoves),
-            Group::Context => matches!(c, Command::Undo | Command::Describe(_) | Command::RecruitAt(_)),
+            Group::Context => matches!(c, Command::Undo | Command::Describe(_) | Command::RecruitAt(_) | Command::RecallAt(_)),
         })
-        .collect()
+        .collect();
+    if group == Group::Context {
+        entries.sort_by_key(|c| match c {
+            Command::RecruitAt(_) => 0, Command::RecallAt(_) => 1, Command::Undo => 2, _ => 3,
+        });
+        entries.extend(Command::ZOOM);
+    } else if group == Group::Actions {
+        entries.sort_by_key(|c| match c {
+            Command::Undo => 0, Command::NextUnit => 1, Command::Recruit => 2, Command::Recall => 3, _ => 4,
+        });
+    }
+    entries
 }
 impl State {
     pub fn vertical_edge_scroll(&self, pointer: Vec2, canvas: Vec2, threshold: f32) -> i32 {
@@ -195,12 +272,14 @@ impl State {
         self.last_pointer = Some(pointer);
     }
 
-    pub fn open_recruit_at(&mut self, hex: Hex, pointer: Vec2, actions: &[Action]) {
-        self.recruit_at = actions.iter().any(|a| matches!(a, Action::Recruit { to, .. } if *to == hex))
-            .then_some((hex, pointer));
+    fn context_click(&mut self, can_open: bool, down: bool, up: bool) -> bool {
+        if down {
+            self.right_pressed_on_map = can_open;
+        }
+        up && std::mem::take(&mut self.right_pressed_on_map) && can_open
     }
 
-    pub fn input(&mut self, commands: &[Command], art: &Art) -> Response {
+    pub fn input(&mut self, commands: &[Command], can_open_context: bool, art: &Art) -> Response {
         let canvas = vec2(screen_width(), screen_height());
         let (bounds, s, _) = geometry(canvas.x, canvas.y);
         let pointer = Vec2::from(mouse_position());
@@ -212,23 +291,15 @@ impl State {
         };
         let click = is_mouse_button_pressed(MouseButton::Left);
         let release = is_mouse_button_released(MouseButton::Left);
-        if let Some((hex, anchor)) = self.recruit_at {
-            let option = Command::RecruitAt(hex);
-            let layout = art.layout(&[option], anchor, canvas, s);
-            if click { self.pressed_row = true; }
-            let choose = self.pressed_row && release && layout.row_at(pointer).is_some()
-                || is_key_pressed(KeyCode::Enter);
-            if choose || release && self.pressed_row || is_key_pressed(KeyCode::Escape) || is_mouse_button_pressed(MouseButton::Right) {
-                self.recruit_at = None;
-                self.pressed_row = false;
-            }
-            return Response { handled: true, command: choose.then_some(option) };
-        }
+        let open_context = self.context_click(
+            can_open_context && self.open.is_none(),
+            is_mouse_button_pressed(MouseButton::Right),
+            is_mouse_button_released(MouseButton::Right),
+        );
         let prior = self.open;
         let mut command = None;
         if prior.is_none() {
-            if is_mouse_button_pressed(MouseButton::Right) && crate::render::board_viewport().contains(pointer.to_array())
-                && !items(Group::Context, commands).is_empty() {
+            if open_context {
                 self.open = Some(Group::Context);
                 self.reset_focus(pointer);
                 self.context_target = pointer;
@@ -305,29 +376,39 @@ impl State {
         }
     }
 
-    pub fn draw(&self, art: &Art, font: Option<&Font>, commands: &[Command]) {
+    pub fn draw(&self, art: &Art, font: Option<&Font>, commands: &[Command], default_zoom: bool) {
         let (bounds, s, compact) = geometry(screen_width(), screen_height());
         if s <= 0.0 {
             return;
         }
         let pointer = Vec2::from(mouse_position());
         art.draw_buttons(bounds, compact, s, pointer, self.pressed_button, font);
-        let (options, anchor, focus, first) = if let Some((hex, anchor)) = self.recruit_at {
-            (vec![Command::RecruitAt(hex)], anchor, None, 0)
-        } else if let Some(group) = self.open {
-            (items(group, commands), self.anchor(group, bounds, s), self.cursor, self.first)
-        } else {
-            return;
-        };
+        let Some(group) = self.open else { return };
+        let options = items(group, commands);
+        let anchor = self.anchor(group, bounds, s);
         let layout = art.layout(&options, anchor, vec2(screen_width(), screen_height()), s);
-        let focus = if self.recruit_at.is_some() { layout.row_at(pointer) } else { focus };
-        art.draw_popup(&options, layout, focus, self.keyboard_focus, first, font);
+        art.draw_popup(&options, layout, self.cursor, self.keyboard_focus, self.first, default_zoom, font);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn keyboard_orders_match_available_actions_and_require_the_exact_chord() {
+        use KeyCode::*;
+        let available = [Command::NextUnit, Command::Recruit, Command::Recall];
+        let read = |commands: &[Command], key, mods: &[KeyCode]| {
+            order_shortcut(commands, |k| k == key, |k| mods.contains(&k))
+        };
+        let modifier = if cfg!(target_os = "macos") { RightSuper } else { RightControl };
+        assert_eq!(read(&available, N, &[]), Some(Command::NextUnit));
+        assert_eq!(read(&available, R, &[modifier]), Some(Command::Recruit));
+        assert_eq!(read(&available, R, &[LeftAlt]), Some(Command::Recall));
+        assert_eq!(read(&available, R, &[modifier, LeftAlt]), None);
+        assert_eq!(read(&available, N, &[LeftShift]), None);
+        assert_eq!(read(&available[..2], R, &[RightAlt]), None);
+    }
     #[test]
     fn window_edges_use_the_native_threshold_and_release_over_menus() {
         let mut state = State::default();
@@ -371,7 +452,9 @@ mod tests {
         let state = State { open: Some(Group::Context), context_target: point, ..Default::default() };
         assert_eq!(state.target_point([650., 351.]), point.to_array());
         let commands = [Command::Quit, Command::Recruit, Command::Describe(hex)];
-        assert_eq!(items(Group::Context, &commands), [Command::Describe(hex)]);
+        assert_eq!(items(Group::Context, &commands), [
+            Command::Describe(hex), Command::ZoomIn, Command::ZoomOut, Command::ZoomDefault,
+        ]);
         assert!(!items(Group::Actions, &commands).contains(&Command::Describe(hex)));
         let selected = Hex { x: 4, y: 2 };
         assert_eq!(described_unit(Some(hex), Some(selected), |_| true), Some(hex));
@@ -379,24 +462,58 @@ mod tests {
         assert_eq!(described_unit(Some(hex), None, |_| false), None);
     }
 
+
     #[test]
-    fn recruit_context_uses_the_clicked_castle_hex() {
-        let mut state = State::default();
-        let target = Hex { x: 8, y: 6 };
-        let actions = [Action::Recruit { unit_type: "Elvish Fighter".into(), to: target }];
-        state.open_recruit_at(Hex { x: 7, y: 6 }, Vec2::ZERO, &actions);
-        assert!(state.recruit_at.is_none());
-        state.open_recruit_at(target, Vec2::ZERO, &actions);
-        assert_eq!(state.recruit_at.unwrap().0, target);
+    fn right_clicked_castle_only_lists_orders_for_that_hex() {
+        let one = Hex { x: 8, y: 6 };
+        let two = Hex { x: 8, y: 7 };
+        let actions = [
+            Action::Recruit { unit_type: "Mage".into(), to: one },
+            Action::Recruit { unit_type: "Fighter".into(), to: one },
+            Action::Recall { unit_id: "veteran".into(), to: one },
+            Action::Recall { unit_id: "veteran".into(), to: two },
+        ];
+        let at = |hex| {
+            let mut entries = vec![Command::Quit];
+            castle_commands(&mut entries, hex, &actions);
+            items(Group::Context, &entries)
+        };
+        assert_eq!(at(one), [Command::RecruitAt(one), Command::RecallAt(one), Command::ZoomIn, Command::ZoomOut, Command::ZoomDefault]);
+        assert_eq!(at(two), [Command::RecallAt(two), Command::ZoomIn, Command::ZoomOut, Command::ZoomDefault]);
+        assert_eq!(at(Hex { x: 1, y: 1 }), [Command::ZoomIn, Command::ZoomOut, Command::ZoomDefault]);
     }
     #[test]
-    fn tutorial_context_menu_offers_only_the_available_undo() {
+    fn empty_terrain_offers_zoom_and_tutorial_undo_precedes_it_when_available() {
         let commands = [Command::Quit, Command::NextUnit, Command::Undo];
-        assert_eq!(items(Group::Context, &commands), [Command::Undo]);
-        assert!(items(Group::Context, &commands[..2]).is_empty());
+        let zoom = [Command::ZoomIn, Command::ZoomOut, Command::ZoomDefault];
+        assert_eq!(items(Group::Context, &commands[..2]), zoom);
+        assert_eq!(items(Group::Context, &commands), [
+            Command::Undo, Command::ZoomIn, Command::ZoomOut, Command::ZoomDefault,
+        ]);
         let state = State { context_target: vec2(100., 200.), ..Default::default() };
         assert_eq!(state.anchor(Group::Context, geometry(1024., 768.).0, 1.), vec2(100., 200.));
     }
+    #[test]
+    fn releasing_a_deselection_or_sidebar_click_does_not_open_the_context_menu() {
+        let mut state = State::default();
+        assert!(!state.context_click(false, true, false));
+        assert!(!state.context_click(true, false, true));
+        assert!(!state.context_click(true, true, false));
+        assert!(!state.context_click(false, false, true));
+        assert!(!state.context_click(true, true, false));
+        assert!(state.context_click(true, false, true));
+        assert!(!state.context_click(true, false, true));
+    }
+    #[test]
+    fn battlefield_menu_lists_shared_dialogs_in_theme_order() {
+        use BattleDialog::*;
+        use Command::*;
+        assert_eq!(items(Group::Menu, &available(true, true, true, &[])),
+            [Objectives, Dialog(Achievements), UnitList, Save, Dialog(Preferences), Dialog(Help), Quit]);
+        assert_eq!(items(Group::Menu, &available(false, false, false, &[])),
+            [Dialog(Achievements), Save, Dialog(Preferences), Dialog(Help), Quit]);
+    }
+
     #[test]
     fn actions_only_offer_recruitment_with_a_legal_castle_destination() {
         let target = Hex { x: 3, y: 4 };
@@ -404,10 +521,10 @@ mod tests {
             to: target,
             unit_type: "Mage".into(),
         }];
-        assert_eq!(available(false, false, &[]), [Command::Quit]);
+        assert!(items(Group::Actions, &available(false, false, false, &[])).is_empty());
         assert_eq!(destination(Command::Recruit, &actions, None), Some(target));
         assert_eq!(
-            items(Group::Actions, &available(true, false, &actions)),
+            items(Group::Actions, &available(true, false, false, &actions)),
             [Command::Recruit]
         );
         assert_eq!(geometry(1024.0, 768.0).0[1].x, 100.0);
