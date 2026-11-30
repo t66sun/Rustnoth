@@ -19,6 +19,7 @@ pub(super) enum Command {
     ShowEnemyMoves,
     Recruit,
     RecruitAt(Hex),
+    RecallAt(Hex),
     Describe(Hex),
     Disband,
     Recall,
@@ -34,7 +35,7 @@ impl Command {
             Self::NextUnit => "Next Unit",
             Self::ShowEnemyMoves => "Show Enemy Moves",
             Self::Recruit | Self::RecruitAt(_) => "Recruit",
-            Self::Recall => "Recall",
+            Self::Recall | Self::RecallAt(_) => "Recall",
             Self::Describe(_) => "Unit Description",
             Self::Disband => "Dismiss veteran",
             Self::Undo => "Undo",
@@ -114,6 +115,15 @@ pub(super) fn next_unit(view: &Observation, selected: Option<Hex>) -> Option<Hex
     Some(first)
 }
 
+pub(super) fn castle_commands(commands: &mut Vec<Command>, target: Hex, actions: &[Action]) {
+    if actions.iter().any(|action| matches!(action, Action::Recruit { to, .. } if *to == target)) {
+        commands.push(Command::RecruitAt(target));
+    }
+    if actions.iter().any(|action| matches!(action, Action::Recall { to, .. } if *to == target)) {
+        commands.push(Command::RecallAt(target));
+    }
+}
+
 // menu_handler::current_unit prefers the visible unit beneath the pointer.
 pub(super) fn described_unit(hovered: Option<Hex>, selected: Option<Hex>,
     visible: impl Fn(Hex) -> bool) -> Option<Hex> {
@@ -164,7 +174,7 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
         .filter(|c| match group {
             Group::Menu => matches!(c, Command::Objectives | Command::UnitList | Command::Save | Command::Quit),
             Group::Actions => matches!(c, Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::ShowEnemyMoves),
-            Group::Context => matches!(c, Command::Undo | Command::Describe(_) | Command::RecruitAt(_)),
+            Group::Context => matches!(c, Command::Undo | Command::Describe(_) | Command::RecruitAt(_) | Command::RecallAt(_)),
         })
         .collect()
 }
@@ -431,6 +441,26 @@ mod tests {
         assert!(state.recruit_at.is_none());
         state.open_recruit_at(target, Vec2::ZERO, &actions);
         assert_eq!(state.recruit_at.unwrap().0, target);
+    }
+
+    #[test]
+    fn right_clicked_castle_only_lists_orders_for_that_hex() {
+        let one = Hex { x: 8, y: 6 };
+        let two = Hex { x: 8, y: 7 };
+        let actions = [
+            Action::Recruit { unit_type: "Mage".into(), to: one },
+            Action::Recruit { unit_type: "Fighter".into(), to: one },
+            Action::Recall { unit_id: "veteran".into(), to: one },
+            Action::Recall { unit_id: "veteran".into(), to: two },
+        ];
+        let at = |hex| {
+            let mut entries = vec![Command::Quit];
+            castle_commands(&mut entries, hex, &actions);
+            items(Group::Context, &entries)
+        };
+        assert_eq!(at(one), [Command::RecruitAt(one), Command::RecallAt(one)]);
+        assert_eq!(at(two), [Command::RecallAt(two)]);
+        assert!(at(Hex { x: 1, y: 1 }).is_empty());
     }
     #[test]
     fn tutorial_context_menu_offers_only_the_available_undo() {
