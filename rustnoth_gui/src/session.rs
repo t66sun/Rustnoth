@@ -1,5 +1,7 @@
 mod action_hints;
 mod enemy_moves;
+#[cfg(test)]
+mod scenario_menu_tests;
 pub mod replay_audit;
 
 pub use action_hints::ActionHints;
@@ -382,6 +384,21 @@ impl<'rules> Session<'rules> {
 
     pub fn global_time_of_day(&self) -> Option<&engine_lite::time_of_day::TimeOfDay> {
         self.game.global_time_of_day()
+    }
+
+    pub fn scenario_menu(&self, at: Hex) -> Vec<(usize, &str, &engine_lite::wml::Value, &str)> {
+        if self.computer_action.is_some() || self.dialogue().is_some() { return Vec::new(); }
+        self.observation().map_or_else(Vec::new, |view| self.game.scenario_menu(view, at))
+    }
+
+    pub fn activate_scenario_menu(&mut self, at: Hex, id: &str) -> Result<(), MatchError> {
+        if self.computer_action.is_some() || self.dialogue().is_some() {
+            return Err(MatchError::ActionUnavailable);
+        }
+        self.game.execute_scenario_menu(id, at)?;
+        self.history.push(crate::save_replay::Event::ScenarioMenu(at, id.into()));
+        self.refresh();
+        Ok(())
     }
 
     pub fn observation(&self) -> Option<&Observation> {

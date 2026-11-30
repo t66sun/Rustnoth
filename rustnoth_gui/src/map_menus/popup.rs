@@ -110,6 +110,7 @@ pub(in crate) struct Art {
     shroud_checkbox: [Option<Texture2D>; 2],
     bindings: HashMap<String, String>,
     entries: HashMap<&'static str, Entry>,
+    scenario_entries: HashMap<usize, (engine_lite::wml::Value, String, Entry)>,
 }
 
 fn bindings(source: &str) -> HashMap<String, String> {
@@ -144,7 +145,7 @@ impl Art {
         let shroud_checkbox = ["checkbox.png", "checkbox-pressed.png"]
             .map(|name| crate::render::load_greyscale(&images.join("buttons").join(name)));
         Self { root: images, fonts, button_text, buttons, background, default_zoom_icon, shroud_checkbox,
-            focus, entries: HashMap::new(),
+            focus, entries: HashMap::new(), scenario_entries: HashMap::new(),
             bindings: bindings(&fs::read_to_string(root.join("data/core/hotkeys.cfg")).unwrap_or_default()) }
     }
 
@@ -157,6 +158,7 @@ impl Art {
 
     pub(crate) fn prepare(&mut self, commands: &[Command], locale: &Locale, fallback: Option<&Font>) {
         for command in commands.iter().chain(&Command::ZOOM) {
+            if matches!(command, Command::Scenario(_, _)) { continue; }
             let (id, msgid) = command.metadata();
             self.entries.entry(id).or_insert_with(|| Entry {
                 icon: crate::render::load_texture(&self.root.join(format!("icons/action/{id}_25.png")), None),
@@ -166,10 +168,28 @@ impl Art {
         }
     }
 
+    pub(crate) fn prepare_scenario(&mut self, index: usize, label: &engine_lite::wml::Value, image: &str,
+        assets: &rustnoth_gui::assets::AssetCatalog, root: &Path, locale: &mut Locale, fallback: Option<&Font>) {
+        if self.scenario_entries.get(&index).is_some_and(|(old, icon, _)| old == label && icon == image) { return; }
+        let name = locale.value(root, label);
+        let icon = crate::render::combat_motion::sprite(assets,
+            if image.is_empty() { "buttons/WML-custom.png" } else { image }, None);
+        let entry = Entry { icon, name: self.fonts.caption(&name, 15, [215; 3], fallback),
+            shortcut: self.fonts.caption("", 15, [215; 3], fallback) };
+        self.scenario_entries.insert(index, (label.clone(), image.into(), entry));
+    }
+
+    fn entry(&self, cmd: &Command) -> &Entry {
+        match cmd {
+            Command::Scenario(index, _) => &self.scenario_entries[index].2,
+            _ => &self.entries[cmd.metadata().0],
+        }
+    }
+
     pub(super) fn layout(&self, commands: &[Command], anchor: Vec2, canvas: Vec2, scale: f32) -> Layout {
         let mut cols = Metrics::default();
         for cmd in commands {
-            let item = &self.entries[cmd.metadata().0];
+            let item = self.entry(cmd);
             if matches!(cmd, Command::DelayShroud(_)) { cols.icon = 20.; }
             else if item.icon.is_some() { cols.icon = cols.icon.max(18.); }
             cols.name = cols.name.max(item.name.size.x);
@@ -215,7 +235,7 @@ impl Art {
             } else {
                 fill(r, Color::from_rgba(0,0,0,89));
             }
-            let item = &self.entries[cmd.metadata().0];
+            let item = self.entry(cmd);
             let icon = if *cmd == Command::ZoomDefault && default_zoom { self.default_zoom_icon.as_ref() } else { None };
             if let Command::DelayShroud(checked) = cmd {
                 if let Some(tex) = &self.shroud_checkbox[usize::from(*checked)] {
@@ -223,7 +243,8 @@ impl Art {
                 }
             } else if let Some(icon) = icon.or(item.icon.as_ref()) {
                 draw_texture_ex(icon, r.x+5.*s, (r.center().y-9.*s).floor(), WHITE, DrawTextureParams {
-                    source: Some(Rect::new(3.,3.,18.,18.)), dest_size: Some(vec2(18.*s,18.*s)), ..Default::default()
+                    source: (!matches!(cmd, Command::Scenario(_, _))).then_some(Rect::new(3.,3.,18.,18.)),
+                    dest_size: Some(vec2(18.*s,18.*s)), ..Default::default()
                 });
             }
             item.name.draw(r.x + 12.*s + layout.icon_width, r.center().y, s, font);

@@ -13,6 +13,7 @@ enum Group {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Command {
+    Scenario(usize, Hex),
     Objectives,
     StatusTable,
     UnitList,
@@ -48,6 +49,7 @@ impl Command {
     // The descriptions are msgids in the wesnoth-lib translation catalog.
     fn metadata(self) -> (&'static str, &'static str) {
         match self {
+            Self::Scenario(_, _) => ("", ""),
             Self::UnitList => ("unitlist", "Unit List"),
             Self::Objectives => ("objectives", "Objectives"),
             Self::StatusTable => ("statustable", "Status Table"),
@@ -273,13 +275,13 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
         .filter(|c| match group {
             Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::StatusTable | Command::UnitList | Command::Save | Command::SaveReplay | Command::Quit | Command::QuitDesktop),
             Group::Actions => matches!(c, Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::ShowEnemyMoves | Command::BestEnemyMoves | Command::DelayShroud(_) | Command::UpdateShroud | Command::LabelSettings),
-            Group::Context => matches!(c, Command::Undo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::Rename(_) | Command::RecruitAt(_) | Command::RecallAt(_) | Command::SetLabel(_) | Command::ClearLabels),
+            Group::Context => matches!(c, Command::Undo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::Rename(_) | Command::RecruitAt(_) | Command::RecallAt(_) | Command::Scenario(_, _) | Command::SetLabel(_) | Command::ClearLabels),
         })
         .collect();
     if group == Group::Context {
         entries.extend(Command::ZOOM);
         entries.sort_by_key(|c| match c {
-            Command::RecruitAt(_) => 0, Command::RecallAt(_) => 1, Command::Undo => 2,
+            Command::RecruitAt(_) => -1, Command::RecallAt(_) => 0, Command::Scenario(_, _) => 1, Command::Undo => 2,
             Command::DescribeTerrain(_) => 3, Command::Describe(_) => 4,
             Command::Rename(_) => 5, Command::SetLabel(_) => 7, Command::ClearLabels => 8, _ => 6,
         });
@@ -449,6 +451,16 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scenario_menu_commands_keep_wml_order_after_castle_orders_and_before_undo() {
+        let at = Hex { x: 3, y: 5 };
+        let commands = [Command::Undo, Command::RecallAt(at), Command::Scenario(2, at),
+            Command::RecruitAt(at), Command::Scenario(4, at)];
+        assert_eq!(&items(Group::Context, &commands)[..5], &[Command::RecruitAt(at), Command::RecallAt(at),
+            Command::Scenario(2, at), Command::Scenario(4, at), Command::Undo]);
+        assert!(!items(Group::Actions, &commands).contains(&Command::Scenario(2, at)));
+        assert!(!items(Group::Menu, &commands).contains(&Command::Scenario(2, at)));
+    }
     #[test]
     fn show_hide_labels_follows_enemy_moves_in_actions_only() {
         let commands = [Command::LabelSettings, Command::ShowEnemyMoves];

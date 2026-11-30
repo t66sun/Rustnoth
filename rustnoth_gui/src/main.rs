@@ -480,6 +480,11 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         if menu.is_none() {
             if let Some(target) = hovered {
                 map_menus::castle_commands(&mut commands, target, session.legal_actions());
+                for (index, _, label, image) in session.scenario_menu(target) {
+                    top_art.prepare_scenario(index, label, image, &data.assets, &data.wesnoth_root,
+                        &mut locale, art.font.as_ref());
+                    commands.push(map_menus::Command::Scenario(index, target));
+                }
             }
             if let Some(command) = terrain_command { commands.push(command); }
             if let Some(at) = described {
@@ -578,6 +583,14 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             if !input_blocked && menu.is_none() { map_menus::zoom_hotkey() } else { None }
         });
         match board_command {
+            Some(map_menus::Command::Scenario(index, at)) => {
+                if let Some((_, id, _, _)) = session.scenario_menu(at).into_iter().find(|row| row.0 == index) {
+                    let id = id.to_owned();
+                    session.activate_scenario_menu(at, &id)?;
+                    selection.clear();
+                    if let Some(view) = session.observation() { art.load(view, &data.assets, &session); }
+                }
+            }
             Some(command @ (map_menus::Command::DelayShroud(_) | map_menus::Command::UpdateShroud)) => {
                 match command {
                     map_menus::Command::UpdateShroud => { session.update_shroud_now(); }

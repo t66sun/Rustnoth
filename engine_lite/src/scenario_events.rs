@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 mod endlevel;
+pub(crate) mod menu;
 pub(crate) mod kill;
 mod items;
 mod have_unit;
@@ -86,6 +87,8 @@ pub(crate) struct PendingAction(Box<EventAction>);
 
 #[derive(Clone, Debug)]
 pub(crate) enum BoardChange {
+    SetMenu(Box<menu::Update>),
+    ClearMenu(Vec<String>),
     Register(Box<Handler>),
     Fire(String),
     Run(Arc<Handler>, Option<Hex>),
@@ -473,6 +476,13 @@ fn read_actions<'a>(
     let mut actions = Vec::new();
     for (tag, cfg) in commands {
         let action = match tag.as_str() {
+            "set_menu_item" => EventAction::Board(BoardChange::SetMenu(Box::new(
+                menu::Update::read(cfg, scenario, side_count)?))),
+            "clear_menu_item" if cfg.children.is_empty() => {
+                let ids = cfg.attribute("id")?;
+                if ids.contains('$') { return None; }
+                EventAction::Board(BoardChange::ClearMenu(ids.split(',').map(|id| id.trim().to_owned()).collect()))
+            }
             "recall" if cfg.children.is_empty()
                 && cfg.attributes.keys().all(|key| matches!(key.as_str(), "id" | "type" | "side")) =>
                 EventAction::Board(BoardChange::Recall(UnitFilter::read(cfg)?)),
@@ -703,6 +713,7 @@ impl Handler {
 
 #[derive(Debug)]
 pub(crate) struct ScenarioEvents {
+    pub(crate) menus: BTreeMap<String, menu::Item>,
     pub(crate) wounded: Option<wounded::WoundedLesson>,
     objective_definitions: BTreeMap<usize, objectives::Definition>,
     handlers: Vec<Arc<Handler>>,
@@ -742,6 +753,7 @@ impl ScenarioEvents {
         handlers.sort_by(|a, b| b.priority.partial_cmp(&a.priority).unwrap());
         Self {
             handlers,
+            menus: BTreeMap::new(),
             wounded: None,
             objective_definitions: BTreeMap::new(),
             active_side: 1,
