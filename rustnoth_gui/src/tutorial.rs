@@ -280,7 +280,7 @@ impl Lesson {
     }
 }
 
-pub(super) async fn run(root: &Path, core: &[u8], seed: u32, mode: crate::campaign_browser::CombatMode, modifications: &[Node]) -> Result<(), Box<dyn Error>> {
+pub(super) async fn run(root: &Path, core: &[u8], seed: u32, mode: crate::campaign_browser::CombatMode, modifications: &[Node]) -> Result<crate::ScreenExit, Box<dyn Error>> {
     let form = dialog::Dialog::new(root);
     let installed = root.to_owned();
     let worker = std::thread::spawn(move || desktop::prepare_tutorial(&installed));
