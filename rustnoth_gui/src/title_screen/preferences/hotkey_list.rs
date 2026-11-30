@@ -1,4 +1,4 @@
-use super::{Art, Control, Layout, WidgetArt, BORDER, GOLD, LABEL, dialog};
+use super::{DialogArt, Control, Layout, WidgetArt, BORDER, GOLD, LABEL, dialog};
 use super::super::{hotkeys::{self, ACTIONS, Bindings}, load_texture};
 use macroquad::prelude::*;
 use std::{io, path::Path};
@@ -24,7 +24,7 @@ impl List {
     }
     pub fn modal(&self) -> bool { self.prompt.is_some() }
 
-    pub fn draw(&mut self, bindings: &mut Bindings, art: &Art, skin: &WidgetArt, layout: &Layout,
+    pub fn draw(&mut self, bindings: &mut Bindings, art: &DialogArt, skin: &WidgetArt, layout: &Layout,
             mouse: Vec2, focus: Control, activate: Option<Control>) -> io::Result<()> {
         use Control::*;
         let font = art.font.as_ref();

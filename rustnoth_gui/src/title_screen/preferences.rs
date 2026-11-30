@@ -1,5 +1,5 @@
 //! Wesnoth's Preferences window, with the General and Display pages.
-use super::{Art, dialog, languages::Label, load_texture, version};
+use super::{DialogArt, dialog, languages::Label, load_texture, version};
 mod hotkey_list;
 use crate::display_preferences::{self, speed::{FACTORS, Speed}};
 use macroquad::prelude::*;
@@ -32,7 +32,7 @@ struct Captions {
 }
 
 impl Captions {
-    fn new(art: &Art) -> Self {
+    fn new(art: &DialogArt) -> Self {
         let gold = [186, 172, 125];
         let text = [215; 3];
         let font = art.font.as_ref();
@@ -238,7 +238,7 @@ fn set_step(control: Control, speed: &mut Speed, step: u8) {
 }
 
 pub(super) async fn show(
-    root: &Path, art: &Art, fullscreen: &mut bool, windowed_size: &mut Vec2,
+    root: &Path, art: &DialogArt,
     bindings: &mut super::hotkeys::Bindings,
     draw_behind: impl Fn(f32, f32),
 ) -> Result<(), Box<dyn Error>> {
@@ -249,6 +249,7 @@ pub(super) async fn show(
     let font = art.font.as_ref();
     let mut speed = Speed::load()?;
     let mut saved_speed = speed;
+    let mut fullscreen = display_preferences::load()?;
     let mut grid = display_preferences::grid()?;
     let mut skip_ai = display_preferences::skip_ai_moves()?;
     let mut turn_dialog = display_preferences::turn_dialog()?;
@@ -290,7 +291,10 @@ pub(super) async fn show(
         let activate = if capture { None } else if released { down.take().filter(|&c| Some(c) == hover) }
             else if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) { Some(focus) }
             else { None };
-        if !capture && is_key_pressed(KeyCode::Escape) || activate == Some(Close) { return Ok(()); }
+        if !capture && is_key_pressed(KeyCode::Escape) || activate == Some(Close) {
+            set_default_camera();
+            return Ok(());
+        }
         let change: io::Result<()> = match activate {
             Some(GeneralTab) => { page = Page::General; Ok(()) }
             Some(HotkeysTab) => {
@@ -304,11 +308,21 @@ pub(super) async fn show(
             Some(TurnDialog) => display_preferences::set_turn_dialog(!turn_dialog).map(|()| turn_dialog = !turn_dialog),
             Some(SaveReplays) => display_preferences::set_save_replays(!save_replays).map(|()| save_replays = !save_replays),
             Some(Grid) => display_preferences::save_grid(!grid).map(|()| grid = !grid),
-            Some(Fullscreen) => display_preferences::save(!*fullscreen).map(|()| {
-                if !*fullscreen { *windowed_size = vec2(screen_width(), screen_height()); }
-                *fullscreen = !*fullscreen;
-                set_fullscreen(*fullscreen);
-                if !*fullscreen { request_new_screen_size(windowed_size.x, windowed_size.y); }
+            Some(Fullscreen) => display_preferences::save(!fullscreen).map(|()| {
+                // The title and battle settings dialogs operate on the same window.
+                thread_local! {
+                    static WINDOWED_SIZE: std::cell::Cell<Option<Vec2>> = const { std::cell::Cell::new(None) };
+                }
+                if !fullscreen { WINDOWED_SIZE.set(Some(vec2(screen_width(), screen_height()))); }
+                fullscreen = !fullscreen;
+                set_fullscreen(fullscreen);
+                if !fullscreen {
+                    let size = WINDOWED_SIZE.get().unwrap_or_else(|| {
+                        let (w, h) = crate::desktop::window::initial_size();
+                        vec2(w as f32, h as f32)
+                    });
+                    request_new_screen_size(size.x, size.y);
+                }
             }),
             _ => Ok(()),
         };
@@ -346,7 +360,7 @@ pub(super) async fn show(
                 }
             }
             Page::Display => {
-                skin.check(layout.control(Fullscreen), &captions.fullscreen, *fullscreen, highlight == Some(Fullscreen));
+                skin.check(layout.control(Fullscreen), &captions.fullscreen, fullscreen, highlight == Some(Fullscreen));
                 skin.check(layout.control(Grid), &captions.grid, grid, highlight == Some(Grid));
             }
         }

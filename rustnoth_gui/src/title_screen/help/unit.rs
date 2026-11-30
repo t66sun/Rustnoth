@@ -61,16 +61,16 @@ fn topic(root: &Path, assets: &AssetCatalog, rules: &Bundle, unit: &UnitType,
     Topic { title, spans }
 }
 
-pub(crate) async fn show_unit(data: &BoardData, view: &Observation, selected: &str,
+pub(crate) async fn show_board_help(data: &BoardData, view: Option<&Observation>, selected: Option<&str>,
     locale: &mut Locale) -> Result<(), Box<dyn Error>> {
     let root = &data.wesnoth_root;
     let board = crate::dialog::Backdrop::capture(FilterMode::Nearest);
     let mut book = Book::read(&data.core)?;
     let mut textures = HashMap::new();
-    let terrain = view.tiles.iter().map(|tile| tile.terrain.as_str()).collect();
+    let terrain = view.into_iter().flat_map(|v| &v.tiles).map(|tile| tile.terrain.as_str()).collect();
     let colors = std::fs::read(root.join("data/core/team-colors.cfg")).ok()
         .and_then(|bytes| TeamColors::parse(&bytes).ok());
-    let visible_types: BTreeSet<_> = view.units.iter().map(|u| u.type_id.as_str()).collect();
+    let visible_types: BTreeSet<_> = view.into_iter().flat_map(|v| &v.units).map(|u| u.type_id.as_str()).collect();
     for id in visible_types {
         let Some(kind) = data.scenario.unit_type(id) else { continue };
         let sprite = data.assets.unit_image(id).and_then(|path|
@@ -78,8 +78,14 @@ pub(crate) async fn show_unit(data: &BoardData, view: &Observation, selected: &s
         textures.insert(format!("unit-image:{id}"), sprite);
         book.insert_unit(format!("unit_{id}"), topic(root, &data.assets, &data.scenario, kind, locale, &terrain));
     }
-    let current = format!("unit_{selected}");
-    if !book.topics.contains_key(&current) { return Err(format!("Missing visible unit type {selected}").into()); }
+    let current = match selected {
+        Some(id) => {
+            let topic = format!("unit_{id}");
+            if !book.topics.contains_key(&topic) { return Err(format!("Missing visible unit type {id}").into()); }
+            topic
+        }
+        None => book.initial().ok_or("The help contents contain no readable starting topic")?.to_owned(),
+    };
     let (font, italic) = title_fonts(root, &locale.effective);
     let logo = load_texture(root, &locale.logo(root))?;
     let logo_shadow = load_texture(root, "images/misc/logo-bg.png")?;
