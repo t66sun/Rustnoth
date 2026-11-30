@@ -1,4 +1,4 @@
-use crate::{dialog, title_screen};
+use crate::dialog;
 use engine_lite::{fixed_match::MatchState, turn::Turn, wml::Node};
 use macroquad::prelude::*;
 use std::path::Path;
@@ -29,17 +29,16 @@ pub(super) async fn over_board(root: &Path, font: Option<&Font>, message: &str) 
 
 async fn show_on(root: &Path, font: Option<&Font>, message: &str, background: &Texture2D) {
     let skin = dialog::Skin::load(root);
-    let longest_line = message.lines().map(|line| measure_text(line, font, 17, 1.).width).fold(0., f32::max);
-    let width = (longest_line.ceil() + 30.).clamp(80., 800.);
-    let lines = title_screen::wrap(message, font, width - 30.);
-    let height = 30. + lines.len() as f32 * 22.;
+    #[cfg(windows)]
+    let renderer = crate::title_screen::tip_pango::Text::load(root, "Lato");
+    let label = crate::render::Label::new(message, false, 17, [215; 3], 770., font,
+        #[cfg(windows)] renderer.as_ref());
+    let width = (label.size.x + 30.).clamp(80., 800.);
+    let height = label.size.y + 30.;
     let mut opening = true;
     loop {
         let (panel, _) = skin.frame("", width, height, background);
-        for (row, line) in lines.iter().enumerate() {
-            dialog::text(font, line, panel.x + 15., panel.y + 32. + row as f32 * 22.,
-                17, Color::from_rgba(215, 215, 215, 255));
-        }
+        label.draw(panel.point() + vec2(15., 15.), 0., label.size.y, font);
         set_default_camera();
         if !opening { crate::frame_trace::ready("turn_notice_ready"); }
         let dismiss = !opening && (is_mouse_button_pressed(MouseButton::Left) || is_key_pressed(KeyCode::Enter)
