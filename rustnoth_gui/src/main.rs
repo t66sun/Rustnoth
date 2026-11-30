@@ -126,7 +126,7 @@ fn main() -> ExitCode {
             std::process::exit(1);
         }
         macroquad::experimental::coroutines::start_coroutine(screenshot::listen());
-        let result = quit::watch_window(async move {
+        let result = quit::watch_window(Box::pin(async move {
             let outcome = match launch {
                 Launch::Title(title) => return title.run().await,
                 Launch::Campaign(browser) => browser.run().await?,
@@ -135,7 +135,7 @@ fn main() -> ExitCode {
             };
             if let ScreenExit::Title(title) = outcome { title.run().await?; }
             Ok(())
-        }).await;
+        })).await;
         if let Err(error) = result {
             eprintln!("{error}");
             std::process::exit(1);
@@ -356,7 +356,9 @@ async fn show_board(mut data: BoardData, mut players: Players,
         };
         loop {
             let current = journey.as_mut().map(|(browser, roster)| (*browser, roster));
-            match play_board(data, players, current).await? {
+            // The title and setup screens suspend while this large battlefield future runs.
+            // Keep its state on the heap throughout play, including debug builds on Windows.
+            match Box::pin(play_board(data, players, current)).await? {
                 BoardExit::Quit(destination) => return Ok(destination),
                 BoardExit::Finished(None) => return Ok(ScreenExit::Back),
                 BoardExit::Finished(Some((next, save_start))) => {

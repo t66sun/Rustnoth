@@ -641,6 +641,13 @@ mod tests {
     use crate::{Options, Source};
 
     #[test]
+    fn installed_title_keeps_the_battlefield_off_the_ui_thread_stack() {
+        let title = TitleScreen { root: PathBuf::new(), seed: 1, games: Games::Installed };
+        let bytes = std::mem::size_of_val(&title.run());
+        assert!(bytes <= 32 * 1024, "installed title future occupies {bytes} bytes");
+    }
+
+    #[test]
     fn title_keyboard_navigation_can_enter_the_menu_from_an_unhighlighted_map() {
         assert_eq!(keyboard_focus(None, 10, false), 0);
         assert_eq!(keyboard_focus(None, 10, true), 9);
