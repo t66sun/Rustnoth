@@ -212,6 +212,7 @@ pub(super) async fn show(root: &Path, locale: &Locale, font: Option<&Font>, map:
             }
             set_default_camera();
             if cancel {
+                next_frame().await;
                 return Ok(false);
             }
             if accept && !name.trim().is_empty() {
