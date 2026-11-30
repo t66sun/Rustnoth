@@ -77,6 +77,7 @@ pub struct Session<'rules> {
     computer_action: Option<Action>,
     observation: Option<Observation>,
     legal_actions: Vec<Action>,
+    empty_recall_sites: Option<std::collections::BTreeSet<Hex>>,
     action_hints: RefCell<ActionHints>,
 }
 
@@ -93,6 +94,7 @@ impl<'rules> Session<'rules> {
             attack_cursor: Default::default(), hovered_move: None, route: None,
             dialogue: Default::default(), game, players, history: Vec::new(), observation: None, legal_actions: Vec::new(), computer_action: None,
             action_hints: RefCell::default(),
+            empty_recall_sites: None,
         };
         session.refresh();
         session
@@ -105,6 +107,7 @@ impl<'rules> Session<'rules> {
         self.route = None;
         self.computer_action = None;
         self.legal_actions.clear();
+        self.empty_recall_sites = None;
         self.action_hints.get_mut().invalidate();
         match self.game.state() {
             MatchState::Playing(turn) => {
@@ -114,6 +117,7 @@ impl<'rules> Session<'rules> {
                     if self.game.tutorial_end_turn_denial().is_some() {
                         actions.retain(|action| *action != Action::EndTurn);
                     }
+                    self.empty_recall_sites = self.game.empty_recall_sites(&view);
                     self.observation = Some(view);
                     self.legal_actions = actions;
                 } else {
@@ -518,6 +522,10 @@ impl<'rules> Session<'rules> {
     pub fn recall_info(&self, id: &str) -> Option<RecallInfo<'_>> {
         if self.computer_action.is_some() { return None; }
         self.game.recall_info(id)
+    }
+
+    pub fn empty_recall_sites(&self) -> Option<&std::collections::BTreeSet<Hex>> {
+        self.empty_recall_sites.as_ref()
     }
 
     pub fn apply(&mut self, action: Action) -> Result<MatchState, MatchError> {
