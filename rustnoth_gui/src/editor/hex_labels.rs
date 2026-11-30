@@ -3,7 +3,7 @@ use crate::{dialog, display_preferences::HexReport};
 use macroquad::prelude::*;
 use std::{io, path::Path};
 
-pub(super) struct Labels {
+pub(crate) struct Labels {
     pub coordinates: bool,
     pub terrain: bool,
     #[cfg(windows)]
@@ -14,16 +14,23 @@ pub(super) struct Labels {
 
 impl Labels {
     pub fn new(root: &Path) -> io::Result<Self> {
-        Ok(Self {
-            coordinates: HexReport::Coordinates.load()?, terrain: HexReport::Terrain.load()?,
+        let mut labels = Self::battle(root);
+        labels.coordinates = HexReport::Coordinates.load()?;
+        labels.terrain = HexReport::Terrain.load()?;
+        Ok(labels)
+    }
+
+    pub(crate) fn battle(root: &Path) -> Self {
+        Self {
+            coordinates: false, terrain: false,
             #[cfg(windows)]
             renderer: crate::title_screen::tip_pango::Text::load(root, "Lato"),
             #[cfg(windows)]
             cached: Default::default(),
-        })
+        }
     }
 
-    pub fn toggle(&mut self, command: Command) -> io::Result<()> {
+    pub(super) fn toggle(&mut self, command: Command) -> io::Result<()> {
         let (setting, value) = match command {
             Command::Coordinates => (HexReport::Coordinates, &mut self.coordinates),
             Command::TerrainCodes => (HexReport::Terrain, &mut self.terrain),

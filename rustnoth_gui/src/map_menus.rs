@@ -23,6 +23,7 @@ pub(super) enum Command {
     QuitDesktop,
     NextUnit,
     Speak,
+    EnterCommand,
     ChatLog,
     ShowEnemyMoves,
     BestEnemyMoves,
@@ -58,6 +59,7 @@ impl Command {
             Self::QuitDesktop => ("quit-to-desktop", "Quit to Desktop"),
             Self::NextUnit => ("cycle", "Next Unit"),
             Self::Speak => ("speak", "Speak"),
+            Self::EnterCommand => ("command", "Enter Command"),
             Self::ChatLog => ("chatlog", "Chat Log"),
             Self::ShowEnemyMoves => ("showenemymoves", "Show Enemy Moves"),
             Self::BestEnemyMoves => ("bestenemymoves", "Best Possible Enemy Moves"),
@@ -199,6 +201,7 @@ pub(super) fn available(objectives: bool, units: bool, can_cycle: bool, actions:
         commands.push(Command::NextUnit)
     }
     commands.push(Command::Speak);
+    commands.push(Command::EnterCommand);
     for c in [Command::Recruit, Command::Recall] {
         if destination(c, actions, None).is_some() {
             commands.push(c)
@@ -273,7 +276,7 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
         .copied()
         .filter(|c| match group {
             Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::StatusTable | Command::UnitList | Command::Save | Command::SaveReplay | Command::ChatLog | Command::Quit | Command::QuitDesktop),
-            Group::Actions => matches!(c, Command::NextUnit | Command::Speak | Command::Recruit | Command::Recall | Command::Undo | Command::ShowEnemyMoves | Command::BestEnemyMoves | Command::DelayShroud(_) | Command::UpdateShroud),
+            Group::Actions => matches!(c, Command::NextUnit | Command::Speak | Command::EnterCommand | Command::Recruit | Command::Recall | Command::Undo | Command::ShowEnemyMoves | Command::BestEnemyMoves | Command::DelayShroud(_) | Command::UpdateShroud),
             Group::Context => matches!(c, Command::Undo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::Rename(_) | Command::RecruitAt(_) | Command::RecallAt(_) | Command::SetLabel(_) | Command::ClearLabels),
         })
         .collect();
@@ -288,7 +291,7 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
     } else if group == Group::Actions {
         entries.sort_by_key(|c| match c {
             Command::Undo => 0, Command::NextUnit => 1, Command::Speak => 2, Command::Recruit => 3, Command::Recall => 4,
-            Command::DelayShroud(_) => 6, Command::UpdateShroud => 7, _ => 5,
+            Command::DelayShroud(_) => 6, Command::UpdateShroud => 7, Command::EnterCommand => u8::MAX, _ => 5,
         });
     }
     entries
@@ -629,11 +632,11 @@ mod tests {
             to: target,
             unit_type: "Mage".into(),
         }];
-        assert_eq!(items(Group::Actions, &available(false, false, false, &[])), [Command::Speak]);
+        assert_eq!(items(Group::Actions, &available(false, false, false, &[])), [Command::Speak, Command::EnterCommand]);
         assert_eq!(destination(Command::Recruit, &actions, None), Some(target));
         assert_eq!(
             items(Group::Actions, &available(true, false, false, &actions)),
-            [Command::Speak, Command::Recruit]
+            [Command::Speak, Command::Recruit, Command::EnterCommand]
         );
         assert_eq!(geometry(1024.0, 768.0).0[1].x, 100.0);
         assert_eq!(geometry(800.0, 600.0).0[1].x, 55.0);

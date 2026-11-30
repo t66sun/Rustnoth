@@ -35,6 +35,7 @@ pub(crate) mod tip_pango;
 mod button_labels;
 use tip_pages::TipPages;
 mod version;
+pub(crate) use version::WESNOTH_VERSION;
 
 use crate::{campaign_browser::Browser, desktop, dialog, read_file, setup::Setup};
 

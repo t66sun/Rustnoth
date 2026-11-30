@@ -5,6 +5,7 @@ mod documents;
 mod menubar;
 mod locations;
 mod hex_labels;
+pub(crate) use hex_labels::Labels as HexLabels;
 mod clipboard;
 mod fill;
 mod help_label;
