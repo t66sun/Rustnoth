@@ -159,7 +159,7 @@ pub struct BoardArt {
     moving: HashMap<String, HashMap<usize, standing::Sprites>>,
     pub(crate) walk: walking::Walk,
     pub(crate) briefing_highlight: Option<Hex>,
-    speed: crate::display_preferences::speed::Speed,
+    pub(crate) speed: crate::display_preferences::speed::Speed,
     ellipse_colors: Option<TeamColors>,
     ellipses: HashMap<String, HashMap<(usize, bool, bool, bool), [Option<AtlasSprite>; 2]>>,
     flag_dir: PathBuf,

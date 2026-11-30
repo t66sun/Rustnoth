@@ -3,7 +3,7 @@ mod catalog;
 pub(crate) mod tutorial_progress;
 pub(super) mod icons;
 
-use super::{Art, centered, dialog, image, load_texture, preferences::tiled, wrap};
+use super::{DialogArt, centered, dialog, image, load_texture, preferences::tiled, wrap};
 use catalog::{Group, Row};
 use icons::Icons;
 use macroquad::prelude::*;
@@ -58,7 +58,7 @@ fn draw_row(row: &Row, layout: &Layout, cell: Rect, font: Option<&Font>, icons: 
     hovered
 }
 
-pub(super) async fn show(root: &Path, art: &Art, behind: impl Fn(f32, f32)) -> Result<(), Box<dyn Error>> {
+pub(super) async fn show(root: &Path, art: &DialogArt, behind: impl Fn(f32, f32)) -> Result<(), Box<dyn Error>> {
     let installed = root.to_owned();
     let language = art.locale.effective.clone();
     let worker = std::thread::spawn(move || -> io::Result<Vec<Group>> {

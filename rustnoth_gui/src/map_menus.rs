@@ -1,4 +1,5 @@
 //! Top-level Menu and Actions buttons from the default battlefield theme.
+use crate::title_screen::BattleDialog;
 use engine_lite::{fixed_match::Action, hex::Hex, observation::Observation};
 use macroquad::prelude::*;
 use std::path::Path;
@@ -13,6 +14,7 @@ enum Group {
 pub(super) enum Command {
     Objectives,
     UnitList,
+    Dialog(BattleDialog),
     Save,
     Quit,
     NextUnit,
@@ -27,6 +29,7 @@ pub(super) enum Command {
 impl Command {
     fn label(self) -> &'static str {
         match self {
+            Self::Dialog(dialog) => dialog.label(),
             Self::UnitList => "Unit List",
             Self::Objectives => "Scenario Objectives",
             Self::Save => "Save Game",
@@ -131,13 +134,20 @@ pub(super) fn unit_shortcut(described: Option<Hex>, down: impl Fn(KeyCode) -> bo
     }
 }
 
-pub(super) fn available(objectives: bool, units: bool, actions: &[Action]) -> Vec<Command> {
+pub(super) fn available(objectives: bool, units: bool, can_cycle: bool, actions: &[Action]) -> Vec<Command> {
     let mut commands = Vec::new();
     if objectives {
         commands.push(Command::Objectives)
     }
-    commands.push(Command::Quit);
-    if units {
+    commands.push(Command::Dialog(BattleDialog::Achievements));
+    if units { commands.push(Command::UnitList); }
+    commands.extend([
+        Command::Save,
+        Command::Dialog(BattleDialog::Preferences),
+        Command::Dialog(BattleDialog::Help),
+        Command::Quit,
+    ]);
+    if can_cycle {
         commands.push(Command::NextUnit)
     }
     for c in [Command::Recruit, Command::Recall] {
@@ -162,7 +172,7 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
         .iter()
         .copied()
         .filter(|c| match group {
-            Group::Menu => matches!(c, Command::Objectives | Command::UnitList | Command::Save | Command::Quit),
+            Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::UnitList | Command::Save | Command::Quit),
             Group::Actions => matches!(c, Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::ShowEnemyMoves),
             Group::Context => matches!(c, Command::Undo | Command::Describe(_) | Command::RecruitAt(_)),
         })
@@ -442,16 +452,26 @@ mod tests {
         assert_eq!(row, Rect::new(100., 200., 192., 27.));
     }
     #[test]
+    fn battlefield_menu_lists_shared_dialogs_in_theme_order() {
+        use BattleDialog::*;
+        use Command::*;
+        assert_eq!(items(Group::Menu, &available(true, true, true, &[])),
+            [Objectives, Dialog(Achievements), UnitList, Save, Dialog(Preferences), Dialog(Help), Quit]);
+        assert_eq!(items(Group::Menu, &available(false, false, false, &[])),
+            [Dialog(Achievements), Save, Dialog(Preferences), Dialog(Help), Quit]);
+    }
+
+    #[test]
     fn actions_only_offer_recruitment_with_a_legal_castle_destination() {
         let target = Hex { x: 3, y: 4 };
         let actions = [Action::Recruit {
             to: target,
             unit_type: "Mage".into(),
         }];
-        assert_eq!(available(false, false, &[]), [Command::Quit]);
+        assert!(items(Group::Actions, &available(false, false, false, &[])).is_empty());
         assert_eq!(destination(Command::Recruit, &actions, None), Some(target));
         assert_eq!(
-            items(Group::Actions, &available(true, false, &actions)),
+            items(Group::Actions, &available(true, false, false, &actions)),
             [Command::Recruit]
         );
         assert_eq!(geometry(1024.0, 768.0).0[1].x, 100.0);
