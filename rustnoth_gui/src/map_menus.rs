@@ -23,6 +23,12 @@ pub(super) enum Command {
     Quit,
     QuitDesktop,
     NextUnit,
+    Planning(bool),
+    ExecutePlan,
+    ExecuteAllPlans,
+    DeletePlan,
+    MovePlanUp,
+    MovePlanDown,
     ShowEnemyMoves,
     BestEnemyMoves,
     DelayShroud(bool),
@@ -59,6 +65,12 @@ impl Command {
             Self::Quit => ("quit", "Quit to Menu"),
             Self::QuitDesktop => ("quit-to-desktop", "Quit to Desktop"),
             Self::NextUnit => ("cycle", "Next Unit"),
+            Self::Planning(_) => ("wbtoggle", "whiteboard^Planning Mode"),
+            Self::ExecutePlan => ("wbexecuteaction", "whiteboard^Execute Action"),
+            Self::ExecuteAllPlans => ("wbexecuteallactions", "whiteboard^Execute All Actions"),
+            Self::DeletePlan => ("wbdeleteaction", "whiteboard^Delete Action"),
+            Self::MovePlanUp => ("wbbumpupaction", "whiteboard^Move Action Up"),
+            Self::MovePlanDown => ("wbbumpdownaction", "whiteboard^Move Action Down"),
             Self::ShowEnemyMoves => ("showenemymoves", "Show Enemy Moves"),
             Self::BestEnemyMoves => ("bestenemymoves", "Best Possible Enemy Moves"),
             Self::DelayShroud(_) => ("delayshroud", "Delay Shroud Updates"),
@@ -253,9 +265,22 @@ pub(super) fn order_shortcut(commands: &[Command], pressed: impl Fn(KeyCode) -> 
     let alt = down(LeftAlt) || down(RightAlt);
     let shift = down(LeftShift) || down(RightShift);
     let command_mod = if cfg!(target_os = "macos") { cmd && !ctrl } else { ctrl && !cmd };
-    let order = if shift && !alt && !ctrl && !cmd && pressed(S) {
+    let plain = !shift && !alt && !ctrl && !cmd;
+    let order = if plain && pressed(P) {
+        *commands.iter().find(|c| matches!(c, Command::Planning(_)))?
+    } else if plain && pressed(Y) {
+        Command::ExecutePlan
+    } else if !shift && !alt && ctrl && !cmd && pressed(Y) {
+        Command::ExecuteAllPlans
+    } else if plain && pressed(H) {
+        Command::DeletePlan
+    } else if plain && pressed(PageUp) {
+        Command::MovePlanUp
+    } else if plain && pressed(PageDown) {
+        Command::MovePlanDown
+    } else if shift && !alt && !ctrl && !cmd && pressed(S) {
         Command::UpdateShroud
-    } else if !shift && !alt && !ctrl && !cmd && pressed(N) {
+    } else if plain && pressed(N) {
         Command::NextUnit
     } else if !shift && !alt && !ctrl && !cmd && pressed(U) {
         Command::Undo
@@ -281,22 +306,26 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
         .copied()
         .filter(|c| match group {
             Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::StatusTable | Command::UnitList | Command::Save | Command::SaveReplay | Command::SaveMap | Command::Quit | Command::QuitDesktop),
-            Group::Actions => matches!(c, Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::Redo | Command::ShowEnemyMoves | Command::BestEnemyMoves | Command::DelayShroud(_) | Command::UpdateShroud | Command::LabelSettings),
-            Group::Context => matches!(c, Command::Undo | Command::Redo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::Rename(_) | Command::RecruitAt(_) | Command::RecallAt(_) | Command::SetLabel(_) | Command::ClearLabels),
+            Group::Actions => matches!(c, Command::Planning(_) | Command::ExecutePlan | Command::ExecuteAllPlans | Command::DeletePlan | Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::Redo | Command::ShowEnemyMoves | Command::BestEnemyMoves | Command::DelayShroud(_) | Command::UpdateShroud | Command::LabelSettings),
+            Group::Context => matches!(c, Command::ExecutePlan | Command::DeletePlan | Command::MovePlanUp | Command::MovePlanDown | Command::Undo | Command::Redo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::Rename(_) | Command::RecruitAt(_) | Command::RecallAt(_) | Command::SetLabel(_) | Command::ClearLabels),
         })
         .collect();
     if group == Group::Context {
         entries.extend(Command::ZOOM);
         entries.sort_by_key(|c| match c {
             Command::RecruitAt(_) => 0, Command::RecallAt(_) => 1, Command::Undo | Command::Redo => 2,
-            Command::DescribeTerrain(_) => 3, Command::Describe(_) => 4,
-            Command::Rename(_) => 5, Command::SetLabel(_) => 7, Command::ClearLabels => 8, _ => 6,
+            Command::ExecutePlan => 3, Command::DeletePlan => 4,
+            Command::MovePlanUp => 5, Command::MovePlanDown => 6,
+            Command::DescribeTerrain(_) => 7, Command::Describe(_) => 8,
+            Command::Rename(_) => 9, Command::SetLabel(_) => 11, Command::ClearLabels => 12, _ => 10,
         });
         entries.extend(commands.iter().copied().filter(|c| matches!(c, Command::DelayShroud(_) | Command::UpdateShroud)));
     } else if group == Group::Actions {
         entries.sort_by_key(|c| match c {
-            Command::Undo | Command::Redo => 0, Command::NextUnit => 1, Command::Recruit => 2, Command::Recall => 3,
-            Command::DelayShroud(_) => 5, Command::UpdateShroud => 6, Command::LabelSettings => 7, _ => 4,
+            Command::Undo | Command::Redo => 0, Command::ExecuteAllPlans => 1, Command::ExecutePlan => 2,
+            Command::DeletePlan => 3, Command::Planning(_) => 4, Command::NextUnit => 5,
+            Command::Recruit => 6, Command::Recall => 7, Command::DelayShroud(_) => 9,
+            Command::UpdateShroud => 10, Command::LabelSettings => 11, _ => 8,
         });
     }
     entries
@@ -579,6 +608,22 @@ mod tests {
         assert_eq!(described_unit(Some(hex), None, |_| false), None);
     }
 
+
+    #[test]
+    fn planning_keys_match_the_available_whiteboard_orders_and_native_menu_order() {
+        use Command::*;
+        use KeyCode::*;
+        let commands = [Planning(true), DeletePlan, ExecutePlan, ExecuteAllPlans, NextUnit];
+        assert_eq!(items(Group::Actions, &commands), [ExecuteAllPlans, ExecutePlan, DeletePlan, Planning(true), NextUnit]);
+        assert_eq!(&items(Group::Context, &commands)[..2], [ExecutePlan, DeletePlan]);
+        let key = |available: &[Command], pressed, control|
+            order_shortcut(available, |k| k == pressed, |k| control && k == LeftControl);
+        assert_eq!(key(&commands,P,false), Some(Planning(true)));
+        assert_eq!(key(&commands,Y,false), Some(ExecutePlan));
+        assert_eq!(key(&commands,Y,true), Some(ExecuteAllPlans));
+        assert_eq!(key(&commands,H,false), Some(DeletePlan));
+        assert_eq!(key(&[Planning(false)],Y,false), None);
+    }
 
     #[test]
     fn right_clicked_castle_only_lists_orders_for_that_hex() {

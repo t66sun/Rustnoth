@@ -472,8 +472,18 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         if session.can_show_enemy_moves() {
             commands.extend([map_menus::Command::ShowEnemyMoves, map_menus::Command::BestEnemyMoves]);
         }
-        if session.observation().is_some() { commands.push(map_menus::Command::LabelSettings); }
+        if !session.legal_actions().is_empty() {
+            commands.push(map_menus::Command::Planning(session.whiteboard.active));
+            if !session.whiteboard.moves().is_empty() {
+                commands.extend([map_menus::Command::ExecuteAllPlans, map_menus::Command::ExecutePlan,
+                    map_menus::Command::DeletePlan]);
+            }
+        }
         let hovered = camera.hex_at(top_menu.target_point(Vec2::from(mouse_position()).to_array()));
+        if session.whiteboard.hovered_index(hovered).is_some() {
+            commands.extend([map_menus::Command::MovePlanUp, map_menus::Command::MovePlanDown]);
+        }
+        if session.observation().is_some() { commands.push(map_menus::Command::LabelSettings); }
         if let Some(sites) = session.empty_recall_sites() {
             map_menus::empty_recall_commands(&mut commands, hovered, sites);
         }
@@ -506,6 +516,10 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 commands.push(map_menus::Command::SetLabel(at));
             }
             commands.push(map_menus::Command::ClearLabels);
+        }
+        if session.whiteboard.active {
+            commands.retain(|c| !matches!(c, map_menus::Command::Recruit | map_menus::Command::Recall
+                | map_menus::Command::RecruitAt(_) | map_menus::Command::RecallAt(_)));
         }
         top_art.prepare(&commands, &locale, art.font.as_ref());
         let mut top = if walking || dialogue_open || auto_objectives { map_menus::Response {handled:false,command:None} } else { top_menu.input(&commands, can_open_context, &top_art) };
@@ -582,7 +596,25 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         let board_command = top.command.or_else(|| {
             if !input_blocked && menu.is_none() { map_menus::zoom_hotkey() } else { None }
         });
+        let mut planned_action = None;
         match board_command {
+            Some(map_menus::Command::Planning(active)) => {
+                session.whiteboard.active = !active;
+                art.announce_planning(!active, &data.wesnoth_root, &locale);
+                menu = None;
+            }
+            Some(map_menus::Command::ExecuteAllPlans) => {
+                session.whiteboard.start_batch(rustnoth_gui::session::whiteboard::AfterMoves::Stop);
+                planned_action = session.whiteboard.next_batch_action();
+            }
+            Some(map_menus::Command::ExecutePlan) => {
+                planned_action = session.whiteboard.take_move(selection.unit(), hovered);
+            }
+            Some(map_menus::Command::DeletePlan) => {
+                session.whiteboard.delete(selection.unit(), hovered);
+            }
+            Some(map_menus::Command::MovePlanUp) => session.whiteboard.reorder(hovered, true),
+            Some(map_menus::Command::MovePlanDown) => session.whiteboard.reorder(hovered, false),
             Some(command @ (map_menus::Command::DelayShroud(_) | map_menus::Command::UpdateShroud)) => {
                 match command {
                     map_menus::Command::UpdateShroud => { session.update_shroud_now(); }
@@ -752,8 +784,11 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         };
         let hovered = selection.unit().zip(under_mouse)
             .filter(|_| !computer_acted && menu.is_none());
-        let allow_move_attack = data.lesson.as_ref().is_none_or(tutorial::Lesson::permits_move_attack);
+        let allow_move_attack = !session.whiteboard.active && data.lesson.as_ref().is_none_or(tutorial::Lesson::permits_move_attack);
         session.track_pointer(hovered, allow_move_attack);
+        if planned_action.is_none() && !input_blocked && menu.is_none() && !computer_acted {
+            planned_action = session.whiteboard.next_batch_action();
+        }
         let can_end = session.legal_actions().contains(&Action::EndTurn);
         let denial = data.lesson.as_ref().and_then(|lesson| lesson.end_turn_denial(&session))
             .or_else(|| session.tutorial_end_turn_denial());
@@ -795,7 +830,10 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         let mut end_prompt = None;
         let mut attack_dialog = None;
         let mut selected_student = false;
-        let requested = if std::mem::take(&mut confirmed_end_turn) {
+        let mut executing_to = match &planned_action { Some(Action::Move {to, ..}) => Some(*to), _ => None };
+        let mut requested = if planned_action.is_some() {
+            planned_action
+        } else if std::mem::take(&mut confirmed_end_turn) {
             Some(Action::EndTurn)
         } else if let Some(action) = confirmed_action.take() {
             Some(action)
@@ -827,7 +865,9 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             selected_student = data.lesson.is_some() && selection.unit() == Some(position)
                 && observation.units.iter().any(|unit| unit.side == observation.side && unit.can_recruit && unit.position == position);
             let approach = session.hovered_attack().filter(|plan| plan.target == position);
-            menu = if let Some(plan) = approach {
+            menu = if session.whiteboard.active {
+                None
+            } else if let Some(plan) = approach {
                 let attacker = observation.units.iter().find(|unit| unit.position == plan.origin);
                 let options = plan.weapons.iter().map(|row| rustnoth_gui::choices::ActionOption {
                     label: attacker.and_then(|unit| data.assets.weapon_name(&unit.type_id, row.choice.weapon))
@@ -844,7 +884,12 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                     |from| session.advancement_choices(from),
                 )
             };
-            if let Some(attack_menu) = menu.as_mut()
+            if session.whiteboard.active {
+                if let Some(Action::Move { from, to }) = movement && session.plan_move(from, to) {
+                    selection.clear();
+                }
+                None
+            } else if let Some(attack_menu) = menu.as_mut()
                 && let Action::Attack(choice) = attack_menu.focused_action()
             {
                 let origin = approach.map_or(choice.from, |plan| plan.origin);
@@ -864,6 +909,11 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         if clicked && let Some(selected) = selection.unit()
             && under_mouse == Some(selected) && let Some(lesson) = &mut data.lesson {
             lesson.selected(selected, &mut session);
+        }
+        if requested == Some(Action::EndTurn) && !session.whiteboard.moves().is_empty() {
+            session.whiteboard.start_batch(rustnoth_gui::session::whiteboard::AfterMoves::EndTurn);
+            requested = session.whiteboard.next_batch_action();
+            if let Some(Action::Move {to, ..}) = &requested { executing_to = Some(*to); }
         }
         if let Some(action) = requested {
             let visible_before = if frame_trace::enabled() && matches!(action, Action::Move { .. }) {
@@ -886,6 +936,10 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             let mut walk = Vec::new();
             match session.apply_recording_walk(action, advancement, Some(&mut walk)) {
                 Ok(_) => {
+                    if executing_to.is_some() && (walk.last().copied() != executing_to
+                        || session.dialogue().is_some() || session.has_objective_notice()) {
+                        session.whiteboard.stop_batch();
+                    }
                     if let (Some(before), Some(view)) = (visible_before, session.observation()) {
                         let revealed = view.tiles.iter().filter(|t| t.visible && !before.contains(&t.position)).count();
                         if revealed > 0 { frame_trace::record("revealed_hexes", revealed as i64); }
@@ -906,12 +960,13 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                         art.start_walk(walk, observation, &data.assets);
                     }
                 }
-                Err(error) => { after_walk = None; message = Some(error.to_string()); menu = None; }
+                Err(error) => { session.whiteboard.stop_batch(); after_walk = None; message = Some(error.to_string()); menu = None; }
             }
         }
         let draw_controls = |art: &mut render::BoardArt, layout: Option<&BoardLayout>, view: Option<&engine_lite::observation::Observation>, prompt: &str, turn: Option<&str>, enabled: bool| {
             if let (Some(layout), Some(view)) = (layout, view) { data.labels.draw(art, view, layout); }
             if let Some(lesson) = &data.lesson { lesson.draw_labels(art, layout); }
+            art.draw_planning_notice();
             if !prompt.is_empty() {
                 art.draw_tutorial_print(prompt, &data.wesnoth_root);
             }

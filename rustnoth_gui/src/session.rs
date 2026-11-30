@@ -1,6 +1,7 @@
 mod action_hints;
 mod enemy_moves;
 mod undo;
+pub mod whiteboard;
 pub mod replay_audit;
 
 pub use action_hints::ActionHints;
@@ -74,6 +75,7 @@ pub struct Session<'rules> {
     economy: Option<engine_lite::income::EconomyReport>,
     attack_cursor: crate::attack_route::Cursor,
     enemy_moves: enemy_moves::Display,
+    pub whiteboard: whiteboard::Whiteboard,
     hovered_move: Option<(Hex, Hex)>,
     route: Option<engine_lite::fixed_match::move_preview::MovePreview>,
     computer_action: Option<Action>,
@@ -94,6 +96,7 @@ impl<'rules> Session<'rules> {
             animate_combat: false, live_command_seed: None, seed_moves_and_recruits: false, last_combat: None,
             enemy_moves: Default::default(),
             redo: Default::default(),
+            whiteboard: Default::default(),
             attack_cursor: Default::default(), hovered_move: None, route: None,
             dialogue: Default::default(), game, players, history: Vec::new(), observation: None, legal_actions: Vec::new(), computer_action: None,
             action_hints: RefCell::default(),
@@ -144,6 +147,7 @@ impl<'rules> Session<'rules> {
             }
         }
         self.economy = self.observation.as_ref().and_then(|view| self.game.economy_for(view));
+        self.whiteboard.refresh(&self.game, &self.legal_actions);
         if let Some(viewer) = self.observation.as_ref().map(|view| view.side) {
             self.collect_presentation(viewer, true);
         }
