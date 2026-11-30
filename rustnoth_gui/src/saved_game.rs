@@ -17,6 +17,7 @@ use std::{
 };
 
 pub(super) struct Restore {
+    pub turn_replay: Option<Vec<Event>>,
     pub watch_replay: bool,
     pub campaign: Option<Browser>,
     pub replay_roster: Option<engine_lite::fixed_match::carryover::CampaignCarryover>,
@@ -104,7 +105,15 @@ pub(super) fn save_with_redo(
     base: &Path, name: &str, data: &BoardData, players: Players, map: Option<&str>,
     events: &[Event], redo: &[Event], camera: Option<[f32; 3]>, selected: Option<Hex>, campaign: Option<CampaignSave<'_>>,
 ) -> io::Result<()> {
+    write_slot(base, name, data, players, map, events, redo, camera, selected, campaign, None).map(drop)
+}
+
+pub(crate) fn write_slot(
+    base: &Path, name: &str, data: &BoardData, players: Players, map: Option<&str>, events: &[Event], redo: &[Event],
+    camera: Option<[f32; 3]>, selected: Option<Hex>, campaign: Option<CampaignSave<'_>>, turn: Option<i32>,
+) -> io::Result<Slot> {
     let mut record = Node::default();
+    set(&mut record, "turn_series", data.turn_series);
     set(&mut record, "format", 6);
     set(&mut record, "seed", data.seed);
     if let Some(CampaignSave::Checkpoint(_, _, hint)) = &campaign {
@@ -140,7 +149,9 @@ pub(super) fn save_with_redo(
         .duration_since(UNIX_EPOCH)
         .map_err(io::Error::other)?
         .as_nanos();
-    let key = format!("{stamp:032}-{}", std::process::id());
+    let mut key = format!("{stamp:032}-{}", std::process::id());
+    if let Some(turn) = turn { key.push_str(&format!("-auto-{}-{turn}", data.turn_series)); }
+    let directory = base.join(format!("{key}.rnsave"));
     let draft = base.join(format!("{key}.pending"));
     fs::create_dir(&draft)?;
     let result = (|| {
@@ -167,12 +178,12 @@ pub(super) fn save_with_redo(
             };
             wml_emit::write_config(fs::File::create(draft.join("starting-roster.cfg"))?, roster)?;
         }
-        fs::rename(&draft, base.join(format!("{key}.rnsave")))
+        fs::rename(&draft, &directory)
     })();
     if result.is_err() {
         let _ = fs::remove_dir_all(draft);
     }
-    result
+    result.map(|()| Slot { directory, label: name.to_owned() })
 }
 
 pub(super) fn load(slot: &Slot, root: &Path) -> Result<(BoardData, Players), Box<dyn Error>> {
@@ -241,6 +252,9 @@ pub(super) fn load(slot: &Slot, root: &Path) -> Result<(BoardData, Players), Box
         root.to_owned(),
         seed,
     )?;
+    if let Some(series) = record.attribute("turn_series").and_then(|s| s.parse().ok()) {
+        data.turn_series = series;
+    }
     match fs::read(dir.join("labels.cfg")) {
         Ok(bytes) => data.labels.restore(&wml::parse(bytes)?),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -254,6 +268,7 @@ pub(super) fn load(slot: &Slot, root: &Path) -> Result<(BoardData, Players), Box
     let (lesson, tutorial_hints) = tutorial.unzip();
     data.lesson = lesson;
     data.restore = Some(Restore {
+        turn_replay: None,
         redo,
         tutorial_hints,
         watch_replay: false,

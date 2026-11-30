@@ -1,5 +1,6 @@
 //! Top-level Menu and Actions buttons from the default battlefield theme.
 use crate::title_screen::BattleDialog;
+use crate::turn_history::Mode;
 use engine_lite::{fixed_match::Action, hex::Hex, observation::Observation};
 use macroquad::prelude::*;
 mod popup;
@@ -10,9 +11,13 @@ enum Group {
     Menu,
     Actions,
     Context,
+    Turns(Mode),
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Command {
+    Turns(Mode),
+    GoTurn(Mode, i32),
+    SaveLoadHelp,
     Objectives,
     StatusTable,
     UnitList,
@@ -56,6 +61,13 @@ impl Command {
     // The descriptions are msgids in the wesnoth-lib translation catalog.
     fn metadata(self) -> (&'static str, &'static str) {
         match self {
+            Self::Turns(Mode::Load) => ("menu-autosaves", "Load Turn..."),
+            Self::Turns(Mode::Replay) => ("menu-quickreplay", "Replay Turn..."),
+            Self::GoTurn(Mode::Load, 0) => ("quickload", "Back to Start"),
+            Self::GoTurn(Mode::Replay, 0) => ("quickreplay", "Replay from Start"),
+            Self::GoTurn(Mode::Load, _) => ("quickload", "Back to Turn $number"),
+            Self::GoTurn(Mode::Replay, _) => ("quickreplay", "Replay from Turn $number"),
+            Self::SaveLoadHelp => ("help-about-saveload", "Help about save-loading"),
             Self::UnitList => ("unitlist", "Unit List"),
             Self::Objectives => ("objectives", "Objectives"),
             Self::StatusTable => ("statustable", "Status Table"),
@@ -108,6 +120,7 @@ pub(super) struct State {
     pressed_row: bool,
     last_pointer: Option<Vec2>,
     context_target: Vec2,
+    submenu_anchor: Vec2,
     right_pressed_on_map: bool,
 }
 pub(super) struct Response {
@@ -208,6 +221,8 @@ pub(super) fn available(objectives: bool, units: bool, can_cycle: bool, actions:
     if units { commands.push(Command::UnitList); }
     commands.extend([
         Command::Dialog(BattleDialog::Load),
+        Command::Turns(Mode::Load),
+        Command::Turns(Mode::Replay),
         Command::Save,
         Command::SaveReplay,
         Command::SaveMap,
@@ -305,7 +320,8 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
         .iter()
         .copied()
         .filter(|c| match group {
-            Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::StatusTable | Command::UnitList | Command::Save | Command::SaveReplay | Command::SaveMap | Command::Quit | Command::QuitDesktop),
+            Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::StatusTable | Command::UnitList | Command::Turns(_) | Command::Save | Command::SaveReplay | Command::SaveMap | Command::Quit | Command::QuitDesktop),
+            Group::Turns(mode) => *c == Command::SaveLoadHelp || matches!(c, Command::GoTurn(m, _) if *m == mode),
             Group::Actions => matches!(c, Command::Planning(_) | Command::ExecutePlan | Command::ExecuteAllPlans | Command::DeletePlan | Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::Redo | Command::ShowEnemyMoves | Command::BestEnemyMoves | Command::DelayShroud(_) | Command::UpdateShroud | Command::LabelSettings),
             Group::Context => matches!(c, Command::ExecutePlan | Command::DeletePlan | Command::MovePlanUp | Command::MovePlanDown | Command::Undo | Command::Redo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::Rename(_) | Command::RecruitAt(_) | Command::RecallAt(_) | Command::SetLabel(_) | Command::ClearLabels),
         })
@@ -331,6 +347,9 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
     entries
 }
 impl State {
+    pub fn needs_turn_entries(&self) -> bool {
+        matches!(self.open, Some(Group::Menu | Group::Turns(_)))
+    }
     pub fn vertical_edge_scroll(&self, pointer: Vec2, canvas: Vec2, threshold: f32) -> i32 {
         // Macroquad's initial position is (0, 0) until the first pointer event.
         if self.open.is_some() || pointer == Vec2::ZERO || pointer.x < 0.0 || pointer.x >= canvas.x
@@ -354,6 +373,7 @@ impl State {
             Group::Menu => vec2(buttons[0].x + s, buttons[0].bottom() + s),
             Group::Actions => vec2(buttons[1].x + s, buttons[1].bottom() + s),
             Group::Context => self.context_target,
+            Group::Turns(_) => self.submenu_anchor,
         }
     }
 
@@ -435,7 +455,9 @@ impl State {
                 self.cursor = Some(next);
                 self.keyboard_focus = true;
                 self.first = self.first.min(next).max((next + 1).saturating_sub(layout.visible));
-            } else if group != Group::Context && (is_key_pressed(KeyCode::Right) || is_key_pressed(KeyCode::Left)) {
+            } else if is_key_pressed(KeyCode::Right) && self.cursor.and_then(|i| options.get(i)).is_some_and(|c| matches!(c, Command::Turns(_))) {
+                command = self.cursor.and_then(|i| options.get(i)).copied();
+            } else if matches!(group, Group::Menu | Group::Actions) && (is_key_pressed(KeyCode::Right) || is_key_pressed(KeyCode::Left)) {
                 let other = if group == Group::Menu {
                     Group::Actions
                 } else {
@@ -455,6 +477,13 @@ impl State {
                     self.cursor = layout.row_at(pointer).map(|i| self.first + i);
                     self.keyboard_focus = false;
                 }
+            }
+            if let Some(Command::Turns(mode)) = command
+                && let Some(row) = options.iter().position(|c| *c == Command::Turns(mode)) {
+                self.submenu_anchor = if release { pointer } else { layout.submenu_anchor(row.saturating_sub(self.first)) };
+                self.open = Some(Group::Turns(mode));
+                self.reset_focus(pointer);
+                command = None;
             }
         }
         Response {
@@ -695,9 +724,9 @@ mod tests {
         use BattleDialog::*;
         use Command::*;
         assert_eq!(items(Group::Menu, &available(true, true, true, &[])),
-            [Objectives, Dialog(Achievements), StatusTable, UnitList, Dialog(Load), Save, SaveReplay, SaveMap, Dialog(Preferences), Dialog(Help), Quit, QuitDesktop]);
+            [Objectives, Dialog(Achievements), StatusTable, UnitList, Dialog(Load), Turns(Mode::Load), Turns(Mode::Replay), Save, SaveReplay, SaveMap, Dialog(Preferences), Dialog(Help), Quit, QuitDesktop]);
         assert_eq!(items(Group::Menu, &available(false, false, false, &[])),
-            [Dialog(Achievements), StatusTable, Dialog(Load), Save, SaveReplay, SaveMap, Dialog(Preferences), Dialog(Help), Quit, QuitDesktop]);
+            [Dialog(Achievements), StatusTable, Dialog(Load), Turns(Mode::Load), Turns(Mode::Replay), Save, SaveReplay, SaveMap, Dialog(Preferences), Dialog(Help), Quit, QuitDesktop]);
         assert_eq!(order_shortcut(&[StatusTable], |key| key == KeyCode::S, |key| key == KeyCode::LeftAlt), Some(StatusTable));
     }
 

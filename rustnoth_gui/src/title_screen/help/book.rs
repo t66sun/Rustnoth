@@ -149,6 +149,10 @@ impl Book {
     }
 
     pub fn read(bytes: &[u8]) -> Result<Self, Box<dyn Error>> {
+        Self::read_with(bytes, |_,_| None)
+    }
+
+    pub fn read_with(bytes: &[u8], mut translated: impl FnMut(&str, &Node) -> Option<Topic>) -> Result<Self, Box<dyn Error>> {
         let root = wml::parse(bytes)?;
         let mut book = Self::default();
         let Some(help) = root.children.iter().find(|(tag, _)| tag == "help") else { return Ok(book) };
@@ -162,10 +166,10 @@ impl Book {
                 "topic" => {
                     book.topics.insert(
                         id.into(),
-                        Topic {
+                        translated(id, child).unwrap_or_else(|| Topic {
                             title: child.attribute("title").unwrap_or(id).into(),
                             spans: markup(child.attribute("text").unwrap_or("")),
-                        },
+                        }),
                     );
                 }
                 _ => {}

@@ -35,6 +35,7 @@ mod render;
 mod setup;
 mod story;
 mod saved_game;
+mod turn_history;
 mod replay_viewer;
 mod save_dialog;
 mod save_map;
@@ -252,6 +253,8 @@ impl Launch {
 }
 
 struct BoardData {
+    turn_series: u128,
+    save_start: bool,
     labels: map_labels::Labels,
     disallow_recall: bool,
     fresh_command_seeds: bool,
@@ -291,6 +294,8 @@ impl BoardData {
                     matches!(config.attribute("disallow_recall"), Some("yes" | "true" | "1"))))
             })?;
         Ok(Self {
+            turn_series: turn_history::new_series(),
+            save_start: false,
             labels,
             disallow_recall,
             source: source.to_vec(), core: core.to_vec(), restore: None,
@@ -324,7 +329,7 @@ enum ScreenExit {
 }
 
 enum BoardExit {
-    Finished(Option<String>),
+    Finished(Option<(String, bool)>),
     Load(LoadedGame),
     Quit(ScreenExit),
 }
@@ -344,9 +349,10 @@ async fn show_board(mut data: BoardData, mut players: Players,
             match play_board(data, players, current).await? {
                 BoardExit::Quit(destination) => return Ok(destination),
                 BoardExit::Finished(None) => return Ok(ScreenExit::Back),
-                BoardExit::Finished(Some(next)) => {
+                BoardExit::Finished(Some((next, save_start))) => {
                     let (browser, roster) = journey.as_mut().ok_or("Missing campaign route")?;
                     data = browser.board(&next, roster)?;
+                    data.save_start = save_start;
                     next_frame().await;
                 }
                 BoardExit::Load((board, controllers)) => {
@@ -365,6 +371,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
     let (browser, mut carryover) = journey.unzip();
     let campaign = browser.is_some();
     let mut restore = data.restore.take();
+    let resumed = restore.is_some();
     let mut replay_route = restore.as_mut().and_then(|slot| slot.replay_roster.take());
     // Starting the scenario consumes its incoming veterans. Keep the opening state
     // for manual saves even when the player has disabled automatic victory replays.
@@ -396,9 +403,19 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
     frame_trace::mark("art_begin");
     let mut art = render::BoardArt::new(&data.wesnoth_root, speed, &locale)?;
     frame_trace::mark("art_ready");
+    let profile = title_screen::profile::read_profile().unwrap_or_default();
+    let saves = saved_game::directory()?;
+    let mut message = None;
+    let mut turn_history = turn_history::History::new(data.turn_series, &profile);
+    if let Err(error) = turn_history.refresh(&saves) { message = Some(format!("Could not list turn saves: {error}")); }
+    if data.save_start && let Some((b,r)) = browser.zip(opening_roster.as_ref()) {
+        let save = saved_game::write_slot(&saves,&data.title,&data,players,saved_map.as_deref(),session.history(),session.redo_moves(),None,None,
+            Some(saved_game::CampaignSave::Checkpoint(b,r,session.tutorial_hint())),Some(0));
+        if let Err(error) = save.and_then(|slot| turn_history.record(0,slot)) { message=Some(format!("Save failed: {error}")); }
+    }
     if let Some(checkpoint) = restore {
         if replay_route.is_some() || checkpoint.watch_replay {
-            replay_viewer::watch(&mut session, &checkpoint.events, &data, &mut art, &mut camera).await?;
+            replay_viewer::watch(&mut session, &checkpoint.events, &data, &mut art, &mut camera, None).await?;
             return Ok(BoardExit::Finished(None));
         }
         if let Some((lesson, hints)) = data.lesson.as_mut().zip(checkpoint.tutorial_hints) {
@@ -412,6 +429,13 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             camera.update(render::board_viewport(),view,false);
             if let Some(focus) = checkpoint.camera { camera.restore(focus); }
         }
+        if let Some(events) = checkpoint.turn_replay {
+            let mut lesson = data.lesson.take();
+            replay_viewer::watch(&mut session, &events, &data, &mut art, &mut camera, lesson.as_mut()).await?;
+            data.lesson = lesson;
+            selection.clear();
+            next_frame().await;
+        }
     } else {
         if let Some(lesson) = &mut data.lesson { lesson.start(&mut session, &data.wesnoth_root, &mut locale); }
         story::show(&data.story, &data.assets, &data.wesnoth_root, art.font.as_ref(), locale.ui("Skip")).await;
@@ -421,7 +445,6 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         art.load(observation, &data.assets, &session);
     }
     frame_trace::mark("initial_assets_ready");
-    let mut message = None;
     let mut menu: Option<menu::Menu> = None;
     let mut dialogue_page = 0;
     let mut confirmed_action = None;
@@ -437,6 +460,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
     let mut top_art = map_menus::Art::new(&data.wesnoth_root, &locale, art.font.as_ref());
     top_art.update_shortcuts(battle_dialogs.displayed_shortcuts());
     let mut top_menu = map_menus::State::default();
+    let mut archived_turn = if resumed { turn_history::playing_turn(&session) } else { None };
     // Combat plays after the action is committed. Keep the controls the viewer
     // last saw until the final strike or a skip returns to the updated board.
     let end_label = locale.game("End Turn").to_owned();
@@ -449,6 +473,16 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         let now = (get_time() * 1000.0) as u64;
         let walking = art.walk.advance(now, is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::Space));
         let dialogue_open = !walking && session.dialogue().is_some();
+        if !walking && !dialogue_open && let Some(turn) = turn_history::playing_turn(&session)
+            && archived_turn.replace(turn) != Some(turn) && turn_history.enabled() {
+            let name = format!("{}-{}{}", data.title, locale.game("Auto-Save"), turn.round);
+            let kind = browser.zip(opening_roster.as_ref()).map(|(b,r)| saved_game::CampaignSave::Checkpoint(b,r,session.tutorial_hint()));
+            let save = saved_game::write_slot(&saves, &name, &data, players, saved_map.as_deref(),
+                session.history(), session.redo_moves(), camera.checkpoint(), selection.unit(), kind, Some(turn.round));
+            if let Err(error) = save.and_then(|slot| turn_history.record(turn.round, slot)) {
+                message = Some(format!("Autosave failed: {error}"));
+            }
+        }
         if notify_turn && !walking && !dialogue_open
             && let Some(turn) = turn_notice::new_turn(session.state(), !session.legal_actions().is_empty(), notified) {
             minimap_drag.cancel();
@@ -516,6 +550,14 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 commands.push(map_menus::Command::SetLabel(at));
             }
             commands.push(map_menus::Command::ClearLabels);
+        }
+        if top_menu.needs_turn_entries() {
+            let round = match session.state() {
+                engine_lite::fixed_match::MatchState::Playing(turn) => turn.round,
+                _ => i32::MAX,
+            };
+            turn_history.commands(round, &mut commands);
+            commands.push(map_menus::Command::SaveLoadHelp);
         }
         if session.whiteboard.active {
             commands.retain(|c| !matches!(c, map_menus::Command::Recruit | map_menus::Command::Recall
@@ -805,7 +847,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             || clicked && button.is_some_and(|bounds| bounds.contains(pointer)))
         {
             if let Some(route) = carryover.as_deref_mut() { session.store_campaign_survivors(route); }
-            return Ok(BoardExit::Finished(next.map(str::to_owned)));
+            return Ok(BoardExit::Finished(next.map(|id| (id.to_owned(), session.save_next_scenario_start()))));
         }
         let menu_action = menu.as_mut().filter(|_| !input_blocked).and_then(|menu| {
             let area = render::menu_area();
@@ -1059,6 +1101,9 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                     save_victory_replay = campaign && display_preferences::save_replays()?;
                 }
             }
+            if dialog == title_screen::BattleDialog::Load && let Err(error) = turn_history.refresh(&saves) {
+                message = Some(format!("Could not list turn saves: {error}"));
+            }
             next_frame().await;
             continue;
         }
@@ -1073,6 +1118,21 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         if let Some(target) = describe {
             if let Err(error) = title_screen::show_board_help(&data, session.observation(), Some(target), &mut locale).await {
                 message = Some(error.to_string());
+            }
+            next_frame().await;
+            continue;
+        }
+        if top.command == Some(map_menus::Command::SaveLoadHelp) {
+            if let Err(error) = title_screen::show_board_help(&data,session.observation(),Some(title_screen::HelpTarget::SaveLoad),&mut locale).await {
+                message=Some(error.to_string());
+            }
+            next_frame().await;
+            continue;
+        }
+        if let Some(map_menus::Command::GoTurn(mode, round)) = top.command {
+            match turn_history.load(round, mode, session.history(), &data.wesnoth_root) {
+                Ok(loaded) => return Ok(BoardExit::Load(loaded)),
+                Err(error) => message=Some(locale.game(&error.to_string()).to_owned()),
             }
             next_frame().await;
             continue;
@@ -1200,7 +1260,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             end_report_shown = true;
             if scenario_report::show(&data.wesnoth_root,&session,campaign).await {
                 if let Some(route) = carryover.as_deref_mut() { session.store_campaign_survivors(route); }
-                return Ok(BoardExit::Finished(if campaign { session.next_scenario().map(str::to_owned) } else { None }));
+                return Ok(BoardExit::Finished(if campaign { session.next_scenario().map(|id| (id.to_owned(), session.save_next_scenario_start())) } else { None }));
             }
         }
         next_frame().await;
