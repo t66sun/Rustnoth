@@ -19,6 +19,13 @@ pub(super) async fn watch(session: &mut Session<'_>, events: &[Event], data: &Bo
     loop {
         crate::frame_trace::ready("replay_ready");
         if is_key_pressed(KeyCode::Escape) { return Ok(()); }
+        if crate::map_menus::order_shortcut(&[crate::map_menus::Command::ChatLog], is_key_pressed, is_key_down).is_some() {
+            let language = crate::title_screen::locale::saved(&crate::display_preferences::config_directory()?)?;
+            let locale = crate::title_screen::locale::Locale::load(&data.wesnoth_root, language)?;
+            data.chat.show(&data.wesnoth_root, &locale, art.font.as_ref(), session.history().len()).await?;
+            next_frame().await;
+            continue;
+        }
         let point = Vec2::from(mouse_position());
         let mut viewport = render::board_viewport();
         let top = viewport.y;

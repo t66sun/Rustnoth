@@ -158,6 +158,7 @@ pub(crate) fn write_slot(
         fs::write(draft.join("name.txt"), name)?;
         fs::write(draft.join("scenario.cfg"), &data.source)?;
         fs::write(draft.join("rules.cfg"), &data.core)?;
+        data.chat.save(&draft, events.len())?;
         if let Some(labels) = data.labels.checkpoint() {
             wml_emit::write_translatable_config(fs::File::create(draft.join("labels.cfg"))?, &labels)?;
         }
@@ -252,6 +253,7 @@ pub(super) fn load(slot: &Slot, root: &Path) -> Result<(BoardData, Players), Box
         root.to_owned(),
         seed,
     )?;
+    data.chat = crate::battle_chat::Log::load(dir)?;
     if let Some(series) = record.attribute("turn_series").and_then(|s| s.parse().ok()) {
         data.turn_series = series;
     }
@@ -378,11 +380,13 @@ mod tests {
     fn saving_an_unfinished_skirmish_as_replay_reopens_at_its_first_command() {
         let temp = std::env::temp_dir().join(format!("rustnoth-manual-replay-{}", std::process::id()));
         fs::create_dir_all(temp.join("data/core/images")).unwrap();
-        let board = BoardData::from_source(b"[scenario]\nid=skirmish\n[/scenario]",
+        let mut board = BoardData::from_source(b"[scenario]\nid=skirmish\n[/scenario]",
             b"[units]\n[/units]", temp.clone(), temp.clone(), 27).unwrap();
+        board.chat.send(0, 1, "North".into(), "Hold the hill".into());
         let history = [Event::Player(Action::EndTurn, None, None)];
         save_replay(&temp, "Round one", &board, Players::HotSeat, None, &history, None).unwrap();
         let (loaded, players) = load(&slots(&temp).unwrap()[0], &temp).unwrap();
+        assert_eq!(loaded.chat.visible(0, "hill").len(), 1);
         let opening = loaded.restore.unwrap();
         assert!(opening.is_replay());
         assert_eq!(players, Players::HotSeat);

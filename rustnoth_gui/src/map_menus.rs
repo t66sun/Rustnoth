@@ -28,6 +28,8 @@ pub(super) enum Command {
     Quit,
     QuitDesktop,
     NextUnit,
+    Speak,
+    ChatLog,
     Planning(bool),
     ExecutePlan,
     ExecuteAllPlans,
@@ -77,6 +79,8 @@ impl Command {
             Self::Quit => ("quit", "Quit to Menu"),
             Self::QuitDesktop => ("quit-to-desktop", "Quit to Desktop"),
             Self::NextUnit => ("cycle", "Next Unit"),
+            Self::Speak => ("speak", "Speak"),
+            Self::ChatLog => ("chatlog", "Chat Log"),
             Self::Planning(_) => ("wbtoggle", "whiteboard^Planning Mode"),
             Self::ExecutePlan => ("wbexecuteaction", "whiteboard^Execute Action"),
             Self::ExecuteAllPlans => ("wbexecuteallactions", "whiteboard^Execute All Actions"),
@@ -226,6 +230,7 @@ pub(super) fn available(objectives: bool, units: bool, can_cycle: bool, actions:
         Command::Save,
         Command::SaveReplay,
         Command::SaveMap,
+        Command::ChatLog,
         Command::Dialog(BattleDialog::Preferences),
         Command::Dialog(BattleDialog::Help),
         Command::Quit,
@@ -234,6 +239,7 @@ pub(super) fn available(objectives: bool, units: bool, can_cycle: bool, actions:
     if can_cycle {
         commands.push(Command::NextUnit)
     }
+    commands.push(Command::Speak);
     for c in [Command::Recruit, Command::Recall] {
         if destination(c, actions, None).is_some() {
             commands.push(c)
@@ -281,7 +287,11 @@ pub(super) fn order_shortcut(commands: &[Command], pressed: impl Fn(KeyCode) -> 
     let shift = down(LeftShift) || down(RightShift);
     let command_mod = if cfg!(target_os = "macos") { cmd && !ctrl } else { ctrl && !cmd };
     let plain = !shift && !alt && !ctrl && !cmd;
-    let order = if plain && pressed(P) {
+    let order = if pressed(M) && !shift && (!ctrl && !cmd || command_mod && !alt) {
+        Command::Speak
+    } else if !shift && alt && !ctrl && !cmd && pressed(C) {
+        Command::ChatLog
+    } else if plain && pressed(P) {
         *commands.iter().find(|c| matches!(c, Command::Planning(_)))?
     } else if plain && pressed(Y) {
         Command::ExecutePlan
@@ -320,9 +330,9 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
         .iter()
         .copied()
         .filter(|c| match group {
-            Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::StatusTable | Command::UnitList | Command::Turns(_) | Command::Save | Command::SaveReplay | Command::SaveMap | Command::Quit | Command::QuitDesktop),
+            Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::StatusTable | Command::UnitList | Command::Turns(_) | Command::Save | Command::SaveReplay | Command::SaveMap | Command::ChatLog | Command::Quit | Command::QuitDesktop),
             Group::Turns(mode) => *c == Command::SaveLoadHelp || matches!(c, Command::GoTurn(m, _) if *m == mode),
-            Group::Actions => matches!(c, Command::Planning(_) | Command::ExecutePlan | Command::ExecuteAllPlans | Command::DeletePlan | Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::Redo | Command::ShowEnemyMoves | Command::BestEnemyMoves | Command::DelayShroud(_) | Command::UpdateShroud | Command::LabelSettings),
+            Group::Actions => matches!(c, Command::Planning(_) | Command::ExecutePlan | Command::ExecuteAllPlans | Command::DeletePlan | Command::NextUnit | Command::Speak | Command::Recruit | Command::Recall | Command::Undo | Command::Redo | Command::ShowEnemyMoves | Command::BestEnemyMoves | Command::DelayShroud(_) | Command::UpdateShroud | Command::LabelSettings),
             Group::Context => matches!(c, Command::ExecutePlan | Command::DeletePlan | Command::MovePlanUp | Command::MovePlanDown | Command::Undo | Command::Redo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::Rename(_) | Command::RecruitAt(_) | Command::RecallAt(_) | Command::SetLabel(_) | Command::ClearLabels),
         })
         .collect();
@@ -339,8 +349,8 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
     } else if group == Group::Actions {
         entries.sort_by_key(|c| match c {
             Command::Undo | Command::Redo => 0, Command::ExecuteAllPlans => 1, Command::ExecutePlan => 2,
-            Command::DeletePlan => 3, Command::Planning(_) => 4, Command::NextUnit => 5,
-            Command::Recruit => 6, Command::Recall => 7, Command::DelayShroud(_) => 9,
+            Command::DeletePlan => 3, Command::Planning(_) => 4, Command::NextUnit => 5, Command::Speak => 6,
+            Command::Recruit => 7, Command::Recall => 8, Command::DelayShroud(_) => 9,
             Command::UpdateShroud => 10, Command::LabelSettings => 11, _ => 8,
         });
     }
@@ -724,9 +734,9 @@ mod tests {
         use BattleDialog::*;
         use Command::*;
         assert_eq!(items(Group::Menu, &available(true, true, true, &[])),
-            [Objectives, Dialog(Achievements), StatusTable, UnitList, Dialog(Load), Turns(Mode::Load), Turns(Mode::Replay), Save, SaveReplay, SaveMap, Dialog(Preferences), Dialog(Help), Quit, QuitDesktop]);
+            [Objectives, Dialog(Achievements), StatusTable, UnitList, Dialog(Load), Turns(Mode::Load), Turns(Mode::Replay), Save, SaveReplay, SaveMap, ChatLog, Dialog(Preferences), Dialog(Help), Quit, QuitDesktop]);
         assert_eq!(items(Group::Menu, &available(false, false, false, &[])),
-            [Dialog(Achievements), StatusTable, Dialog(Load), Turns(Mode::Load), Turns(Mode::Replay), Save, SaveReplay, SaveMap, Dialog(Preferences), Dialog(Help), Quit, QuitDesktop]);
+            [Dialog(Achievements), StatusTable, Dialog(Load), Turns(Mode::Load), Turns(Mode::Replay), Save, SaveReplay, SaveMap, ChatLog, Dialog(Preferences), Dialog(Help), Quit, QuitDesktop]);
         assert_eq!(order_shortcut(&[StatusTable], |key| key == KeyCode::S, |key| key == KeyCode::LeftAlt), Some(StatusTable));
     }
 
@@ -737,11 +747,11 @@ mod tests {
             to: target,
             unit_type: "Mage".into(),
         }];
-        assert!(items(Group::Actions, &available(false, false, false, &[])).is_empty());
+        assert_eq!(items(Group::Actions, &available(false, false, false, &[])), [Command::Speak]);
         assert_eq!(destination(Command::Recruit, &actions, None), Some(target));
         assert_eq!(
             items(Group::Actions, &available(true, false, false, &actions)),
-            [Command::Recruit]
+            [Command::Speak, Command::Recruit]
         );
         assert_eq!(geometry(1024.0, 768.0).0[1].x, 100.0);
         assert_eq!(geometry(800.0, 600.0).0[1].x, 55.0);

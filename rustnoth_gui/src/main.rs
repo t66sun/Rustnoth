@@ -16,6 +16,7 @@ use rustnoth_gui::{assets::AssetCatalog, choices::options_at, layout::BoardLayou
 use camera::BoardCamera;
 
 mod camera;
+mod battle_chat;
 mod campaign_browser;
 mod list_scroll;
 mod desktop;
@@ -253,6 +254,7 @@ impl Launch {
 }
 
 struct BoardData {
+    chat: battle_chat::Log,
     turn_series: u128,
     save_start: bool,
     labels: map_labels::Labels,
@@ -297,6 +299,7 @@ impl BoardData {
             turn_series: turn_history::new_series(),
             save_start: false,
             labels,
+            chat: Default::default(),
             disallow_recall,
             source: source.to_vec(), core: core.to_vec(), restore: None,
             fresh_command_seeds,
@@ -460,6 +463,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
     let mut top_art = map_menus::Art::new(&data.wesnoth_root, &locale, art.font.as_ref());
     top_art.update_shortcuts(battle_dialogs.displayed_shortcuts());
     let mut top_menu = map_menus::State::default();
+    let mut recent_chat = None;
     let mut archived_turn = if resumed { turn_history::playing_turn(&session) } else { None };
     // Combat plays after the action is committed. Keep the controls the viewer
     // last saw until the final strike or a skip returns to the updated board.
@@ -1018,6 +1022,9 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                     || label == end_label && end_turn::modifier_down() && is_key_down(KeyCode::Space);
                 render::draw_turn_button(bounds, highlighted, enabled, art, label);
             }
+            if let Some((until, line)) = &recent_chat && get_time() < *until {
+                battle_chat::draw_recent(line, art.font.as_ref());
+            }
             top_menu.draw(&top_art, art.font.as_ref(), &commands, layout.is_some_and(|l| l.tile_size() == 72.));
         };
         if let Some(fight) = session.take_combat() && camera.layout().is_some() {
@@ -1131,7 +1138,12 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         }
         if let Some(map_menus::Command::GoTurn(mode, round)) = top.command {
             match turn_history.load(round, mode, session.history(), &data.wesnoth_root) {
-                Ok(loaded) => return Ok(BoardExit::Load(loaded)),
+                Ok(mut loaded) => {
+                    if mode == turn_history::Mode::Replay {
+                        loaded.0.chat = data.chat;
+                    }
+                    return Ok(BoardExit::Load(loaded));
+                }
                 Err(error) => message=Some(locale.game(&error.to_string()).to_owned()),
             }
             next_frame().await;
@@ -1175,6 +1187,18 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 });
             }
             next_frame().await;
+            continue;
+        }
+        if top.command == Some(map_menus::Command::Speak) && let Some(view) = session.observation() {
+            if let Some(text) = battle_chat::read_line(&data.wesnoth_root, &locale, art.font.as_ref(), locale.game("Message:")).await {
+                let speaker = std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_default();
+                let line = data.chat.send(session.history().len(), view.side, speaker, text);
+                recent_chat = Some((get_time()+8., battle_chat::label(&data.wesnoth_root, &locale, art.font.as_ref(), &line.display(), 16, [255;3], render::board_viewport().width-12.)));
+            }
+            continue;
+        }
+        if top.command == Some(map_menus::Command::ChatLog) {
+            data.chat.show(&data.wesnoth_root, &locale, art.font.as_ref(), usize::MAX).await?;
             continue;
         }
         if top.command == Some(map_menus::Command::SaveMap) && let Some(map) = session.export_map() {
