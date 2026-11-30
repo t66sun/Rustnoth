@@ -50,7 +50,7 @@ fn row(rect: Rect, selected: bool, selection: Option<&Texture2D>) {
 }
 
 pub(super) async fn show(data: &BoardData, stats: &SideStatistics, side: usize, players: Players,
-    locale: &Locale, art: &BoardArt) -> Result<(), Box<dyn Error>> {
+    locale: &mut Locale, art: &BoardArt) -> Result<(), Box<dyn Error>> {
     let root = &data.wesnoth_root;
     let font = art.font.as_ref();
     #[cfg(windows)]
@@ -70,8 +70,9 @@ pub(super) async fn show(data: &BoardData, stats: &SideStatistics, side: usize, 
     let numbers = kinds.map(|s| label(&s.kinds.values().sum::<u32>().to_string(),15,TEXT));
     let costs = std::array::from_fn::<_,5,_>(|i| label(&if i == 2 { "—".into() } else { kinds[i].value.to_string() },15,TEXT));
     let details = kinds.map(|s| s.kinds.iter().map(|(id,n)| {
-        let unit = data.assets.unit_name(id).unwrap_or(id);
-        let name = locale.ui("$count|× $name").replace("$count|", &n.to_string()).replace("$name",locale.game(unit));
+        let unit = data.assets.unit_help_text(id)
+            .map_or_else(|| id.to_owned(), |node| locale.attribute(root, node, "name", id));
+        let name = locale.ui("$count|× $name").replace("$count|", &n.to_string()).replace("$name", &unit);
         let texture = data.assets.unit_image(id).and_then(|p| render::load_texture(&p,art.team_colors.as_ref().map(|pal|(pal,side))));
         (label(&name,17,TEXT), texture)
     }).collect::<Vec<_>>());

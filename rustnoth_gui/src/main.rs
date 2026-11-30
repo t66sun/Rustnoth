@@ -1235,7 +1235,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         if top.command == Some(map_menus::Command::Statistics)
             && let (Some(stats), Some(view)) = (session.statistics(), session.observation())
         {
-            if let Err(error) = statistics::show(&data, stats, view.side, players, &locale, &art).await {
+            if let Err(error) = statistics::show(&data, stats, view.side, players, &mut locale, &art).await {
                 message = Some(error.to_string());
             }
             next_frame().await;
