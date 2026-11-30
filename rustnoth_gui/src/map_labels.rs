@@ -1,0 +1,256 @@
+//! Persistent battlefield labels. Team labels take precedence over global labels at the same hex.
+mod editor;
+pub(super) use editor::{edit, shortcut};
+use crate::{render::{self, BoardArt}, title_screen::locale::Locale};
+use engine_lite::{hex::Hex, observation::{Observation, ObservedTile}, wml::Node};
+use macroquad::prelude::*;
+use rustnoth_gui::{layout::BoardLayout, save_replay::set};
+use std::{collections::BTreeMap, path::Path};
+
+struct Label {
+    config: Node,
+    at: Hex,
+    text: String,
+    immutable: bool,
+    in_fog: bool,
+    in_shroud: bool,
+    color: Color,
+    painted: std::cell::RefCell<Option<(u16, render::Label)>>,
+}
+
+const LABEL_BLUE: Color = Color::from_rgba(107, 140, 255, 255);
+
+impl Label {
+    fn read(config: &Node) -> Option<Self> {
+        let at = Hex::from_wml(config.attribute("x")?.parse().ok()?, config.attribute("y")?.parse().ok()?)?;
+        let flag = |key, fallback| config.attribute(key).map_or(fallback, |s| matches!(s, "yes" | "true" | "on" | "1"));
+        let color = config.attribute("color").and_then(|s| {
+            let mut rgb = s.split(',').map(|n| n.trim().parse::<u8>().ok());
+            Some(Color::from_rgba(rgb.next()??, rgb.next()??, rgb.next()??, 255))
+        }).unwrap_or(LABEL_BLUE);
+        Some(Self { config: config.clone(), at, text: config.attribute("text").unwrap_or("").into(),
+            immutable: flag("immutable", true), in_fog: flag("visible_in_fog", true),
+            in_shroud: flag("visible_in_shroud", false), color, painted: Default::default() })
+    }
+
+    fn team(&self) -> &str { self.config.attribute("team_name").unwrap_or("") }
+
+    fn shown(&self, view: &Observation) -> bool {
+        let current = tile(view, self.at);
+        let south = Hex { x: self.at.x, y: self.at.y.saturating_add(1) };
+        let shrouded = current.is_none() || south.y < view.height && tile(view, south).is_none();
+        (self.in_shroud || !shrouded) && (self.in_fog || current.is_some_and(|t| t.visible))
+    }
+}
+
+fn tile(view: &Observation, at: Hex) -> Option<&ObservedTile> {
+    view.tiles.binary_search_by_key(&(at.y, at.x), |t| (t.position.y, t.position.x))
+        .ok().map(|i| &view.tiles[i])
+}
+
+#[derive(Default)]
+pub(super) struct Labels {
+    teams: BTreeMap<usize, String>,
+    entries: BTreeMap<Hex, BTreeMap<String, Label>>,
+    modified: bool,
+}
+
+impl Labels {
+    pub fn new(scenario: &Node) -> Self {
+        let mut labels = Self::default();
+        for (i, (_, side)) in scenario.children.iter().filter(|(tag, _)| tag == "side").enumerate() {
+            let number = side.attribute("side").and_then(|s| s.parse().ok()).unwrap_or(i + 1);
+            let team = side.attribute("team_name").filter(|s| !s.is_empty()).map(str::to_owned)
+                .unwrap_or_else(|| number.to_string());
+            labels.teams.insert(number, team);
+        }
+        labels.read_entries(scenario);
+        labels
+    }
+
+    fn read_entries(&mut self, config: &Node) {
+        self.entries.clear();
+        for (_, cfg) in config.children.iter().filter(|(tag, _)| tag == "label") {
+            if let Some(label) = Label::read(cfg) {
+                self.entries.entry(label.at).or_default().insert(label.team().into(), label);
+            }
+        }
+    }
+
+    pub fn localize(&mut self, root: &Path, locale: &mut Locale) {
+        for label in self.entries.values_mut().flat_map(|rows| rows.values_mut()) {
+            label.text = locale.attribute(root, &label.config, "text", "");
+        }
+    }
+
+    pub fn checkpoint(&self) -> Option<Node> {
+        self.modified.then(|| Node {
+            children: self.entries.values().flat_map(|labels| labels.values())
+                .map(|label| ("label".into(), label.config.clone())).collect(),
+            ..Default::default()
+        })
+    }
+
+    pub fn restore(&mut self, saved: &Node) {
+        self.read_entries(saved);
+        self.modified = true;
+    }
+
+    fn team(&self, side: usize) -> &str {
+        self.teams.get(&side).map_or("", String::as_str)
+    }
+
+    fn current(&self, at: Hex, view: &Observation) -> Option<&Label> {
+        let group = self.entries.get(&at)?;
+        group.get(self.team(view.side)).or_else(|| group.get("")).filter(|label| label.shown(view))
+    }
+
+    pub fn editable(&self, at: Hex, view: &Observation) -> bool {
+        tile(view, at).is_some() && self.current(at, view).is_none_or(|label| !label.immutable)
+    }
+
+    pub fn text(&self, at: Hex, view: &Observation) -> &str {
+        self.current(at, view).map_or("", |label| &label.text)
+    }
+
+    pub fn place(&mut self, at: Hex, view: &Observation, team_only: bool, text: String, side_color: Color) {
+        if !self.editable(at, view) { return; }
+        let team = if team_only { self.team(view.side).to_owned() } else { String::new() };
+        let group = self.entries.entry(at).or_default();
+        if group.get(&team).is_some_and(|label| label.immutable) { return; }
+        if text.is_empty() {
+            self.modified |= group.remove(&team).is_some();
+            if group.is_empty() { self.entries.remove(&at); }
+            return;
+        }
+        let color = if team_only { LABEL_BLUE } else { side_color };
+        let [r, g, b, _]: [u8; 4] = color.into();
+        let (x, y) = at.to_wml().expect("observed map coordinate");
+        let mut cfg = Node::default();
+        set(&mut cfg, "x", x);
+        set(&mut cfg, "y", y);
+        set(&mut cfg, "text", &text);
+        set(&mut cfg, "side", view.side);
+        set(&mut cfg, "color", format!("{r},{g},{b}"));
+        set(&mut cfg, "team_name", &team);
+        set(&mut cfg, "immutable", "no");
+        group.insert(team, Label { at, text, config: cfg, immutable: false, in_fog: true,
+            in_shroud: false, color, painted: Default::default() });
+        self.modified = true;
+    }
+
+    pub fn clear(&mut self, side: usize) {
+        let team = self.team(side).to_owned();
+        self.entries.retain(|_, group| {
+            group.retain(|key, label| label.immutable || !key.is_empty() && *key != team);
+            !group.is_empty()
+        });
+        self.modified = true;
+    }
+
+    pub fn draw(&self, art: &BoardArt, view: &Observation, layout: &BoardLayout) {
+        let viewport = render::board_viewport();
+        let zoom = (layout.tile_size() / 72.).max(1.);
+        let size = (14. * zoom).round() as u16;
+        for at in self.entries.keys() {
+            let Some(label) = self.current(*at, view) else { continue };
+            let [x, y] = layout.tile_origin(*at);
+            let center = x + layout.tile_size() / 2.;
+            let top = y + layout.tile_size() - f32::from(size);
+            if !viewport.contains([center, top]) || label.text.is_empty() { continue; }
+            let mut cached = label.painted.borrow_mut();
+            if cached.as_ref().is_none_or(|(s, _)| *s != size) {
+                let [r, g, b, _]: [u8; 4] = label.color.into();
+                *cached = Some((size, render::Label::new(&label.text, label.color == LABEL_BLUE,
+                    size, [r, g, b], 13. * f32::from(size), art.font.as_ref(), #[cfg(windows)] art.label_font())));
+            }
+            let paint = &cached.as_ref().unwrap().1;
+            let left = (center - paint.size.x / 2.).floor();
+            // Clip edge labels to the map, including at zooms where one line exceeds a hex.
+            unsafe { get_internal_gl().quad_gl.scissor(Some((viewport.x as i32, viewport.y as i32,
+                viewport.width as i32, viewport.height as i32))); }
+            paint.draw(vec2(left, top.floor()), 0., f32::from(size) * 4., art.font.as_ref());
+            unsafe { get_internal_gl().quad_gl.scissor(None); }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_lite::wml;
+
+    fn view(side: usize) -> Observation {
+        let tiles = (0..2).flat_map(|y| (0..3).map(move |x| ObservedTile {
+            position: Hex { x, y }, visible: true, terrain: "Gg".into(),
+            village_owner: None, time_color: [0; 3],
+        })).collect();
+        Observation { side, tiles, allied_sides: vec![side], gold: None,
+            width: 3, height: 2, units: Vec::new() }
+    }
+
+    #[test]
+    fn team_override_clear_and_authored_lock_survive_the_label_checkpoint() {
+        let cfg = wml::parse(b"[side]\nteam_name=loyalists\n[/side]\n[side]\nteam_name=rebels\n[/side]\n[label]\nx=1\ny=1\ntext=Citadel\n[/label]").unwrap();
+        let mut labels = Labels::new(&cfg);
+        let a = view(1);
+        let b = view(2);
+        let locked = Hex { x: 0, y: 0 };
+        let at = Hex { x: 2, y: 0 };
+        assert!(!labels.editable(locked, &a));
+        labels.place(locked, &a, false, "overwrite".into(), RED);
+        labels.place(at, &a, false, "bridge".into(), RED);
+        labels.place(at, &a, true, "hold".into(), RED);
+        labels.place(at, &b, true, "attack".into(), BLUE);
+        assert_eq!(labels.text(at, &a), "hold");
+        assert_eq!(labels.text(at, &b), "attack");
+        labels.place(at, &a, true, String::new(), RED);
+        assert_eq!(labels.text(at, &a), "bridge");
+        labels.clear(1);
+
+        let mut output = Vec::new();
+        engine_lite::wml_emit::write_translatable_config(&mut output, &labels.checkpoint().unwrap()).unwrap();
+        let mut resumed = Labels::new(&cfg);
+        resumed.restore(&wml::parse(output).unwrap());
+        assert_eq!(resumed.text(locked, &a), "Citadel");
+        assert_eq!(resumed.text(at, &a), "");
+        assert_eq!(resumed.text(at, &b), "attack");
+    }
+
+    #[test]
+    fn place_label_respects_shroud_and_never_prefills_fog_hidden_text() {
+        let cfg = wml::parse(b"[label]\nx=1\ny=1\ntext=Secret\nvisible_in_fog=no\n[/label]").unwrap();
+        let labels = Labels::new(&cfg);
+        let mut player = view(1);
+        let at = Hex { x: 0, y: 0 };
+        assert_eq!(labels.text(at, &player), "Secret");
+        player.tiles[0].visible = false;
+        assert_eq!(labels.text(at, &player), "");
+        player.tiles[0].visible = true;
+        player.tiles.remove(3);
+        assert_eq!(labels.text(at, &player), "");
+        player.tiles.remove(0);
+        assert!(!labels.editable(at, &player));
+    }
+
+    #[test]
+    fn map_labels_reopen_from_a_saved_game_slot() {
+        use crate::{BoardData, saved_game};
+        use rustnoth_gui::session::Players;
+        use std::{fs, time::{SystemTime, UNIX_EPOCH}};
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let temp = std::env::temp_dir().join(format!("rustnoth-map-label-{stamp}"));
+        fs::create_dir_all(temp.join("data/core/images")).unwrap();
+        let source = b"[scenario]\nid=labels\n[side]\nteam_name=loyalists\n[/side]\n[/scenario]";
+        let mut board = BoardData::from_source(source, b"[units]\n[/units]", temp.clone(), temp.clone(), 17).unwrap();
+        let player = view(1);
+        let at = Hex { x: 1, y: 1 };
+        board.labels.place(at, &player, true, "北岸".into(), RED);
+        saved_game::save(&temp, "Label", &board, Players::HotSeat, None, &[], None, None, None).unwrap();
+        drop(board);
+        let (loaded, _) = saved_game::load(&saved_game::slots(&temp).unwrap()[0], &temp).unwrap();
+        assert_eq!(loaded.labels.text(at, &player), "北岸");
+        assert_eq!(loaded.labels.text(at, &view(2)), "");
+        fs::remove_dir_all(&temp).unwrap();
+    }
+}

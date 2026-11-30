@@ -131,6 +131,11 @@ impl Lesson {
         false
     }
 
+    pub(super) fn locked_label(&self, at: Hex) -> bool {
+        self.healing.markers().any(|(hex, _, _)| hex == at)
+            || matches!(self.step, Step::ToKeep | Step::Recruit | Step::EndThird) && self.recruiting.keep == at
+    }
+
     pub(super) fn draw_labels(&self, art: &render::BoardArt, layout: Option<&rustnoth_gui::layout::BoardLayout>) {
         let Some(layout) = layout else { return };
         for (hex, text, in_fog) in self.healing.markers() {

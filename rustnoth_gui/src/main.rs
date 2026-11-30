@@ -30,6 +30,7 @@ mod turn_notice;
 mod menu;
 mod recruit_dialog;
 mod map_menus;
+mod map_labels;
 mod render;
 mod setup;
 mod story;
@@ -249,6 +250,7 @@ impl Launch {
 }
 
 struct BoardData {
+    labels: map_labels::Labels,
     fresh_command_seeds: bool,
     tutorial_award: Option<title_screen::tutorial_progress::Award>,
     source: Vec<u8>,
@@ -256,6 +258,7 @@ struct BoardData {
     restore: Option<saved_game::Restore>,    lesson: Option<tutorial::Lesson>,
     scenario: Bundle,
     story: Vec<story::Part>,
+    default_objectives: render::objectives::ScenarioDefault,
     skip_turn_confirmation: Vec<bool>,
     turn_names: Vec<String>,
     assets: AssetCatalog,
@@ -271,7 +274,7 @@ impl BoardData {
         if !images.is_dir() {
             return Err(format!("Wesnoth image directory is missing at {}", images.display()).into());
         }
-        let (scenario, (assets, title, story, skip_turn_confirmation, turn_names, tutorial_award, fresh_command_seeds)) =
+        let (scenario, (assets, title, story, default_objectives, skip_turn_confirmation, turn_names, tutorial_award, fresh_command_seeds, labels)) =
             Bundle::parse_with_core_and(source, core, |sources| {
                 let config = sources.scenario;
                 let fresh_command_seeds = sources.bundle.attribute("rustnoth_interactive_rng") == Some("yes")
@@ -279,17 +282,19 @@ impl BoardData {
                 let assets = AssetCatalog::from_board(&wesnoth_root, sources)?;
                 let title = config.attribute("name").filter(|name| !name.is_empty()).unwrap_or("Scenario").to_owned();
                 let story = story::read(config, &title);
-                Ok((assets, title, story, end_turn::side_overrides(config),
+                Ok((assets, title, story, render::objectives::ScenarioDefault::read(config), end_turn::side_overrides(config),
                     turn_notice::names(config), title_screen::tutorial_progress::Award::from_victory(config),
-                    fresh_command_seeds))
+                    fresh_command_seeds, map_labels::Labels::new(config)))
             })?;
         Ok(Self {
+            labels,
             source: source.to_vec(), core: core.to_vec(), restore: None,
             fresh_command_seeds,
             scenario,
             lesson: None,
             tutorial_award,
             story,
+            default_objectives,
             skip_turn_confirmation,
             turn_names,
             assets,
@@ -382,6 +387,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
     let mut skip_ai = display_preferences::skip_ai_moves()?;
     let preference_dir = display_preferences::config_directory()?;
     let mut locale = title_screen::locale::Locale::load(&data.wesnoth_root, title_screen::locale::saved(&preference_dir)?)?;
+    data.labels.localize(&data.wesnoth_root, &mut locale);
     frame_trace::mark("art_begin");
     let mut art = render::BoardArt::new(&data.wesnoth_root, speed, &locale)?;
     frame_trace::mark("art_ready");
@@ -447,7 +453,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             continue;
         }
         let mut commands = map_menus::available(
-            session.has_authored_objectives(),
+            session.observation().is_some(),
             session.observation().is_some_and(|view| view.units.iter().any(|unit| unit.side == view.side)),
             session.observation().and_then(|v| map_menus::next_unit(v, selection.unit())).is_some(),
             session.legal_actions(),
@@ -460,24 +466,33 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         let described = session.observation().and_then(|view| {
             map_menus::described_unit(hovered, selection.unit(), |at| view.units.iter().any(|u| u.position == at))
         });
+        let terrain_command = session.observation().and_then(|view| map_menus::terrain_command(hovered, &view.tiles));
         if menu.is_none() {
             if let Some(target) = hovered {
                 map_menus::castle_commands(&mut commands, target, session.legal_actions());
             }
+            if let Some(command) = terrain_command { commands.push(command); }
             if let Some(at) = described {
                 commands.push(map_menus::Command::Describe(at));
             }
         }
-        top_art.prepare(&commands, &locale, art.font.as_ref());
         let can_open_context = session.observation().is_some() && hovered.is_some() && selection.unit().is_none() && menu.is_none()
             && session.enemy_reach().is_none();
         let auto_objectives = !walking && session.has_objective_notice();
+        if menu.is_none() && !session.has_computer_action() && let Some(view) = session.observation() {
+            if let Some(at) = hovered.filter(|at| data.labels.editable(*at, view)
+                && !data.lesson.as_ref().is_some_and(|lesson| lesson.locked_label(*at))) {
+                commands.push(map_menus::Command::SetLabel(at));
+            }
+            commands.push(map_menus::Command::ClearLabels);
+        }
+        top_art.prepare(&commands, &locale, art.font.as_ref());
         let mut top = if walking || dialogue_open || auto_objectives { map_menus::Response {handled:false,command:None} } else { top_menu.input(&commands, can_open_context, &top_art) };
         let keyboard_order = !walking && !dialogue_open && !auto_objectives && !top.handled && menu.is_none();
         if keyboard_order && let Some(command) = map_menus::order_shortcut(&commands, is_key_pressed, is_key_down) {
             top = map_menus::Response { handled: true, command: Some(command) };
         }
-        let show_objectives = auto_objectives || session.has_authored_objectives() && !walking && !dialogue_open
+        let show_objectives = auto_objectives || session.observation().is_some() && !walking && !dialogue_open
             && (top.command == Some(map_menus::Command::Objectives) || !top.handled && render::objectives::hotkey());
         let unit_list = top.command == Some(map_menus::Command::UnitList)
             || !walking && !dialogue_open && !show_objectives && !top.handled && commands.contains(&map_menus::Command::UnitList)
@@ -489,17 +504,28 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             _ => None,
         };
         let modal_input = walking || dialogue_open || top.handled || show_objectives || unit_list || battle_dialog.is_some();
+        let replay = top.command == Some(map_menus::Command::SaveReplay);
         let save = menu.is_none()
-            && (top.command == Some(map_menus::Command::Save) || !modal_input && save_dialog::save_pressed());
+            && (replay || top.command == Some(map_menus::Command::Save) || !modal_input && save_dialog::save_pressed());
         let unit_command = top.command.or_else(|| {
-            if !modal_input && !save && menu.is_none() && is_key_pressed(KeyCode::D) {
+            if !modal_input && !save && menu.is_none() && map_menus::command_hotkey(KeyCode::T) {
+                terrain_command
+            } else if !modal_input && !save && menu.is_none() && is_key_pressed(KeyCode::D) {
                 map_menus::unit_shortcut(described, is_key_down)
             } else {
                 None
             }
         });
-        let describe = match unit_command {
-            Some(map_menus::Command::Describe(at)) => Some(at),
+        let describe = session.observation().and_then(|view| match unit_command {
+            Some(map_menus::Command::DescribeTerrain(at)) => render::terrain_for_report(&view.tiles, at)
+                .map(|code| title_screen::HelpTarget::Terrain(code.to_owned())),
+            Some(map_menus::Command::Describe(at)) => view.units.iter().find(|u| u.position == at)
+                .map(|u| title_screen::HelpTarget::Unit(u.type_id.clone())),
+            _ => None,
+        });
+        let label_action = match top.command {
+            Some(cmd @ (map_menus::Command::SetLabel(_) | map_menus::Command::ClearLabels)) => Some((cmd, false)),
+            None if !modal_input && menu.is_none() => map_labels::shortcut(&commands),
             _ => None,
         };
         let quit = match top.command {
@@ -511,7 +537,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             }
             _ => None,
         };
-        let input_blocked = modal_input || save || describe.is_some() || quit.is_some();
+        let input_blocked = modal_input || save || describe.is_some() || label_action.is_some() || quit.is_some();
         if !input_blocked && is_key_pressed(KeyCode::G)
             && (is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl)
                 || cfg!(target_os = "macos") && (is_key_down(KeyCode::LeftSuper) || is_key_down(KeyCode::RightSuper))) {
@@ -840,7 +866,8 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 Err(error) => { after_walk = None; message = Some(error.to_string()); menu = None; }
             }
         }
-        let draw_controls = |art: &mut render::BoardArt, layout: Option<&BoardLayout>, prompt: &str, turn: Option<&str>, enabled: bool| {
+        let draw_controls = |art: &mut render::BoardArt, layout: Option<&BoardLayout>, view: Option<&engine_lite::observation::Observation>, prompt: &str, turn: Option<&str>, enabled: bool| {
+            if let (Some(layout), Some(view)) = (layout, view) { data.labels.draw(art, view, layout); }
             if let Some(lesson) = &data.lesson { lesson.draw_labels(art, layout); }
             if !prompt.is_empty() {
                 art.draw_tutorial_print(prompt, &data.wesnoth_root);
@@ -856,7 +883,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         if let Some(fight) = session.take_combat() && camera.layout().is_some() {
             frame_trace::input("animation_begin");
             render::combat_motion::show(fight, &session, &mut camera, &mut art, &data.assets,
-                |art, layout| draw_controls(art, layout, &visible_prompt, visible_turn_label, turn_enabled)).await;
+                |art, layout| draw_controls(art, layout, session.observation(), &visible_prompt, visible_turn_label, turn_enabled)).await;
             frame_trace::mark("animation_end");
         }
         if clicked && under_mouse.is_some() {
@@ -900,7 +927,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 menu: menu.as_ref().filter(|menu| attack_dialog.is_none() && !menu.offers_recruit()),
             },
             |art| {
-                draw_controls(art, camera.layout(), &visible_prompt, visible_turn_label, turn_enabled);
+                draw_controls(art, camera.layout(), session.observation(), &visible_prompt, visible_turn_label, turn_enabled);
                 session.dialogue().filter(|_| !briefing_scroll && !art.walk.active())
                     .map(|line| render::draw_dialogue(line, &data.assets, art, dialogue_page))
             },
@@ -937,19 +964,42 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             next_frame().await;
             continue;
         }
-        if let Some(at) = describe && let Some(view) = session.observation()
-            && let Some(unit) = view.units.iter().find(|u| u.position == at) {
-            if let Err(error) = title_screen::show_board_help(&data, Some(view), Some(&unit.type_id), &mut locale).await {
+        if let Some(target) = describe {
+            if let Err(error) = title_screen::show_board_help(&data, session.observation(), Some(target), &mut locale).await {
                 message = Some(error.to_string());
             }
             next_frame().await;
             continue;
         }
+        if let Some((command, team_only)) = label_action && let Some(view) = session.observation() {
+            match command {
+                map_menus::Command::SetLabel(at) => {
+                    let current = data.labels.text(at, view);
+                    if let Some((text, team)) = map_labels::edit(&data.wesnoth_root, &locale, art.font.as_ref(), current, team_only).await {
+                        data.labels.place(at, view, team, text, art.label_side_color(view.side));
+                    }
+                }
+                map_menus::Command::ClearLabels => {
+                    if end_turn::confirm_titled(&data.wesnoth_root, &locale, locale.game("Clear Labels"),
+                        "Are you sure you want to clear map labels?").await {
+                        data.labels.clear(view.side);
+                    }
+                }
+                _ => unreachable!(),
+            }
+            next_frame().await;
+            continue;
+        }
         if save {
-            if let Some(name) = save_dialog::name(&data.wesnoth_root,&data.title).await {
-                message = Some(match saved_game::directory().and_then(|base| saved_game::save(
-                    &base,&name,&data,players,saved_map.as_deref(),session.history(),camera.checkpoint(),selection.unit(),
-                    browser.zip(opening_roster.as_ref()).map(|(b,r)| saved_game::CampaignSave::Checkpoint(b,r,session.tutorial_hint())))) {
+            let title = locale.game(if replay { "Save Replay" } else { "Save Game" });
+            let default_name = if replay { save_dialog::replay_name(&data.title, locale.game("replay")) } else { data.title.clone() };
+            if let Some(name) = save_dialog::name(&data.wesnoth_root, title, &default_name).await {
+                message = Some(match saved_game::directory().and_then(|base| if replay {
+                    saved_game::save_replay(&base, &name, &data, players, saved_map.as_deref(), session.history(), opening_roster.as_ref())
+                } else {
+                    saved_game::save(&base, &name, &data, players, saved_map.as_deref(), session.history(), camera.checkpoint(), selection.unit(),
+                        browser.zip(opening_roster.as_ref()).map(|(b,r)| saved_game::CampaignSave::Checkpoint(b,r,session.tutorial_hint())))
+                }) {
                     Ok(()) => format!("Saved {name}"),
                     Err(e) => format!("Save failed: {e}"),
                 });
@@ -968,7 +1018,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         }
         if show_objectives {
             let contents = if auto_objectives { session.objectives().cloned() } else { session.evaluate_objectives() };
-            render::objectives::show(&contents.unwrap_or_default(), &data.title, &locale, &mut art, &data.wesnoth_root).await;
+            render::objectives::show(contents.as_ref(), &data.default_objectives, &data.title, &locale, &mut art, &data.wesnoth_root).await;
             session.acknowledge_objectives();
             continue;
         }
@@ -1014,9 +1064,9 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         if session.dialogue().is_none() && !matches!(session.state(), engine_lite::fixed_match::MatchState::Playing(_))
             && std::mem::take(&mut save_victory_replay) && session.save_victory_replay()
             && let Some(roster) = opening_roster.as_ref() {
-            let result = saved_game::directory().and_then(|base| saved_game::save(
+            let result = saved_game::directory().and_then(|base| saved_game::save_replay(
                 &base, &format!("{} replay",data.title), &data, players, saved_map.as_deref(),
-                session.history(), None, None, Some(saved_game::CampaignSave::Replay(roster))));
+                session.history(), Some(roster)));
             if let Err(e) = result { replay_viewer::save_error(&data.wesnoth_root, &e).await; }
         }
         if !end_report_shown && !dialogue_open && session.dialogue().is_none() && session.show_end_report() {
