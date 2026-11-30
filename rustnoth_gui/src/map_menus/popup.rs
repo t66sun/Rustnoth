@@ -107,6 +107,7 @@ pub(in crate) struct Art {
     background: Option<Texture2D>,
     focus: Option<Texture2D>,
     default_zoom_icon: Option<Texture2D>,
+    planning_checks: [Option<Texture2D>; 2],
     bindings: HashMap<String, String>,
     entries: HashMap<&'static str, Entry>,
 }
@@ -140,7 +141,9 @@ impl Art {
         let background = texture("menu-background.png");
         let focus = texture("selection-background.png");
         let default_zoom_icon = crate::render::load_texture(&images.join("icons/action/zoomdefault_25-pressed.png"), None);
-        Self { root: images, fonts, button_text, buttons, background, default_zoom_icon,
+        let planning_checks = ["checkbox", "checkbox-pressed"].map(|name|
+            crate::render::load_texture(&images.join(format!("buttons/{name}.png")), None));
+        Self { root: images, fonts, button_text, buttons, background, default_zoom_icon, planning_checks,
             focus, entries: HashMap::new(),
             bindings: bindings(&fs::read_to_string(root.join("data/core/hotkeys.cfg")).unwrap_or_default()) }
     }
@@ -156,8 +159,10 @@ impl Art {
         for command in commands.iter().chain(&Command::ZOOM) {
             let (id, msgid) = command.metadata();
             self.entries.entry(id).or_insert_with(|| Entry {
-                icon: crate::render::load_texture(&self.root.join(format!("icons/action/{id}_25.png")), None),
-                name: self.fonts.caption(locale.ui(msgid), 15, [215; 3], fallback),
+                icon: if matches!(command, Command::Planning(_)) { None } else {
+                    crate::render::load_texture(&self.root.join(format!("icons/action/{id}_25.png")), None)
+                },
+                name: self.fonts.caption(locale.ui(msgid).trim_start_matches("whiteboard^"), 15, [215; 3], fallback),
                 shortcut: self.fonts.caption(self.bindings.get(id).map_or("", String::as_str), 15, [215; 3], fallback),
             });
         }
@@ -167,7 +172,7 @@ impl Art {
         let mut cols = Metrics::default();
         for cmd in commands {
             let item = &self.entries[cmd.metadata().0];
-            if item.icon.is_some() { cols.icon = 18.; }
+            if item.icon.is_some() || matches!(cmd, Command::Planning(_)) { cols.icon = 18.; }
             cols.name = cols.name.max(item.name.size.x);
             cols.shortcut = cols.shortcut.max(item.shortcut.size.x);
             cols.text_height = cols.text_height.max(item.name.size.y).max(item.shortcut.size.y);
@@ -213,7 +218,11 @@ impl Art {
             }
             let item = &self.entries[cmd.metadata().0];
             let icon = if *cmd == Command::ZoomDefault && default_zoom { self.default_zoom_icon.as_ref() } else { None };
-            if let Some(icon) = icon.or(item.icon.as_ref()) {
+            if let Command::Planning(on) = cmd {
+                if let Some(check) = &self.planning_checks[usize::from(*on)] {
+                    blit(check, Rect::new(r.x+5.*s, (r.center().y-9.*s).floor(), 18.*s, 18.*s));
+                }
+            } else if let Some(icon) = icon.or(item.icon.as_ref()) {
                 draw_texture_ex(icon, r.x+5.*s, (r.center().y-9.*s).floor(), WHITE, DrawTextureParams {
                     source: Some(Rect::new(3.,3.,18.,18.)), dest_size: Some(vec2(18.*s,18.*s)), ..Default::default()
                 });
