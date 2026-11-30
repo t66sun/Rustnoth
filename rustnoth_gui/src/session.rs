@@ -452,6 +452,23 @@ impl<'rules> Session<'rules> {
         self.game.unit_report(self.observation.as_ref()?.side, position, pointer)
     }
 
+    fn rename_side(&self) -> Option<usize> {
+        let view = self.observation.as_ref()?;
+        (self.computer_action.is_none() && self.players.controller(&self.game, view.side) == SideController::Human)
+            .then_some(view.side)
+    }
+
+    pub fn renamable_name(&self, position: Hex) -> Option<&str> {
+        self.game.renamable_name(self.rename_side()?, position)
+    }
+
+    pub fn rename_unit(&mut self, position: Hex, name: &str) -> bool {
+        let Some(side) = self.rename_side() else { return false };
+        if !self.game.rename_unit(side, position, name) { return false; }
+        self.history.push(crate::save_replay::Event::Rename(position, name.to_owned()));
+        true
+    }
+
     pub fn can_finish_attack(&self, preview: &engine_lite::fixed_match::attack_preview::AttackPreview) -> bool {
         self.legal_actions.contains(&Action::Attack(preview.choice)) && preview.matches_current(&self.game)
     }

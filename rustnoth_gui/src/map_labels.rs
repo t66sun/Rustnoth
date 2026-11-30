@@ -1,11 +1,26 @@
 //! Persistent battlefield labels. Team labels take precedence over global labels at the same hex.
-mod editor;
-pub(super) use editor::{edit, shortcut};
+use crate::map_menus::Command;
 use crate::{render::{self, BoardArt}, title_screen::locale::Locale};
 use engine_lite::{hex::Hex, observation::{Observation, ObservedTile}, wml::Node};
 use macroquad::prelude::*;
 use rustnoth_gui::{layout::BoardLayout, save_replay::set};
 use std::{collections::BTreeMap, path::Path};
+
+pub(crate) fn shortcut(commands: &[Command]) -> Option<(Command, bool)> {
+    use KeyCode::*;
+    let ctrl = is_key_down(LeftControl) || is_key_down(RightControl);
+    let cmd = is_key_down(LeftSuper) || is_key_down(RightSuper);
+    let alt = is_key_down(LeftAlt) || is_key_down(RightAlt);
+    let system = if cfg!(target_os = "macos") { cmd && !ctrl } else { ctrl && !cmd };
+    if is_key_down(LeftShift) || is_key_down(RightShift) { return None; }
+    if system && !alt && is_key_pressed(C) && commands.contains(&Command::ClearLabels) {
+        return Some((Command::ClearLabels, false));
+    }
+    if is_key_pressed(L) && (alt && !ctrl && !cmd || system && !alt) {
+        return commands.iter().find(|c| matches!(c, Command::SetLabel(_))).map(|c| (*c, system));
+    }
+    None
+}
 
 struct Label {
     config: Node,

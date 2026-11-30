@@ -26,6 +26,7 @@ pub(super) enum Command {
     RecallAt(Hex),
     DescribeTerrain(Hex),
     Describe(Hex),
+    Rename(Hex),
     SetLabel(Hex),
     ClearLabels,
     Disband,
@@ -51,6 +52,7 @@ impl Command {
             Self::Recruit | Self::RecruitAt(_) => ("recruit", "Recruit"),
             Self::Recall | Self::RecallAt(_) => ("recall", "Recall"),
             Self::Describe(_) => ("describeunit", "Unit Type Description"),
+            Self::Rename(_) => ("renameunit", "Rename Unit"),
             Self::Disband => ("", "Dismiss veteran"),
             Self::Undo => ("undo", "Undo"),
             Self::Dialog(dialog) => (match dialog {
@@ -224,10 +226,12 @@ pub(super) fn order_shortcut(commands: &[Command], pressed: impl Fn(KeyCode) -> 
     let cmd = down(LeftSuper) || down(RightSuper);
     let alt = down(LeftAlt) || down(RightAlt);
     let shift = down(LeftShift) || down(RightShift);
-    let recruit_mod = if cfg!(target_os = "macos") { cmd && !ctrl } else { ctrl && !cmd };
+    let command_mod = if cfg!(target_os = "macos") { cmd && !ctrl } else { ctrl && !cmd };
     let order = if !shift && !alt && !ctrl && !cmd && pressed(N) {
         Command::NextUnit
-    } else if !shift && !alt && recruit_mod && pressed(R) {
+    } else if !shift && !alt && command_mod && pressed(N) {
+        return commands.iter().copied().find(|c| matches!(c, Command::Rename(_)));
+    } else if !shift && !alt && command_mod && pressed(R) {
         Command::Recruit
     } else if !shift && alt && !ctrl && !cmd && pressed(R) {
         Command::Recall
@@ -244,7 +248,7 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
         .filter(|c| match group {
             Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::UnitList | Command::Save | Command::SaveReplay | Command::Quit),
             Group::Actions => matches!(c, Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::ShowEnemyMoves),
-            Group::Context => matches!(c, Command::Undo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::RecruitAt(_) | Command::RecallAt(_) | Command::SetLabel(_) | Command::ClearLabels),
+            Group::Context => matches!(c, Command::Undo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::Rename(_) | Command::RecruitAt(_) | Command::RecallAt(_) | Command::SetLabel(_) | Command::ClearLabels),
         })
         .collect();
     if group == Group::Context {
@@ -252,7 +256,7 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
         entries.sort_by_key(|c| match c {
             Command::RecruitAt(_) => 0, Command::RecallAt(_) => 1, Command::Undo => 2,
             Command::DescribeTerrain(_) => 3, Command::Describe(_) => 4,
-            Command::SetLabel(_) => 6, Command::ClearLabels => 7, _ => 5,
+            Command::Rename(_) => 5, Command::SetLabel(_) => 7, Command::ClearLabels => 8, _ => 6,
         });
     } else if group == Group::Actions {
         entries.sort_by_key(|c| match c {
@@ -432,6 +436,24 @@ mod tests {
         assert_eq!(items(Group::Context, &commands), [entry, Command::Describe(land), Command::ZoomIn, Command::ZoomOut, Command::ZoomDefault]);
         assert!(!items(Group::Menu, &commands).contains(&entry));
         assert!(!items(Group::Actions, &commands).contains(&entry));
+    }
+
+    #[test]
+    fn rename_unit_uses_the_available_context_target_and_exact_modifier() {
+        use KeyCode::*;
+        let at = Hex { x: 1, y: 2 };
+        let rename = Command::Rename(at);
+        let commands = [Command::SetLabel(at), rename, Command::Describe(at), Command::NextUnit];
+        let chord = |rows: &[Command], mods: &[KeyCode]| order_shortcut(rows, |key| key == N, |key| mods.contains(&key));
+        let system = if cfg!(target_os = "macos") { LeftSuper } else { LeftControl };
+        assert_eq!(chord(&commands, &[system]), Some(rename));
+        assert_eq!(chord(&commands, &[]), Some(Command::NextUnit));
+        assert_eq!(chord(&commands, &[system, LeftShift]), None);
+        assert_eq!(chord(&commands[2..], &[system]), None);
+        assert_eq!(items(Group::Context, &commands), [
+            Command::Describe(at), rename, Command::ZoomIn, Command::ZoomOut, Command::ZoomDefault, Command::SetLabel(at),
+        ]);
+        assert!(!items(Group::Actions, &commands).contains(&rename));
     }
 
     #[test]
