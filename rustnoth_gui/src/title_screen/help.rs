@@ -1,7 +1,8 @@
 //! Native help browser opened by the title screen's Help button or F1.
 mod book;
 mod unit;
-pub(crate) use unit::show_unit;
+mod terrain;
+pub(crate) use unit::{show_board_help, HelpTarget};
 
 use super::{Art, centered, dialog, image, load_texture, preferences::tiled};
 use book::{Book, Span, Topic};
@@ -30,6 +31,7 @@ struct Article {
 }
 
 struct PageArt<'a> {
+    terrain_assets: Option<&'a rustnoth_gui::assets::AssetCatalog>,
     font: Option<&'a Font>,
     italic: Option<&'a Font>,
     logo: &'a Texture2D,
@@ -77,7 +79,10 @@ impl Article {
                     } else {
                         textures
                             .entry(name.clone())
-                            .or_insert_with(|| topic_texture(root, name))
+                            .or_insert_with(|| match (art.terrain_assets, name.strip_prefix("terrain-art:")) {
+                                (Some(assets), Some(expression)) => crate::render::combat_motion::sprite(assets, expression, None),
+                                _ => topic_texture(root, name),
+                            })
                             .as_ref()
                             .map(Texture2D::size)
                     };
@@ -248,7 +253,7 @@ impl Article {
 pub(super) async fn show(root: &Path, core: &[u8], art: &Art) -> Result<(), Box<dyn Error>> {
     let book = Book::parse(core)?;
     let current = book.initial().unwrap().to_owned();
-    let page = PageArt { font: art.font.as_ref(), italic: art.italic.as_ref(), logo: &art.logo, logo_shadow: &art.logo_shadow };
+    let page = PageArt { terrain_assets: None, font: art.font.as_ref(), italic: art.italic.as_ref(), logo: &art.logo, logo_shadow: &art.logo_shadow };
     browse(root, book, current, &page, HashMap::new(), |w, h| art.draw_background(w, h),
         |r, label, hover, pressed| art.button(r, label, hover, pressed)).await
 }

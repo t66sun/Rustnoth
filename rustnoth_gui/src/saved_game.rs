@@ -28,6 +28,13 @@ pub(super) struct Restore {
 }
 
 impl Restore {
+    pub fn take_campaign(&mut self) -> Result<Option<(Browser, engine_lite::fixed_match::carryover::CampaignCarryover)>, Box<dyn Error>> {
+        if self.watch_replay { return Ok(None); }
+        let Some(browser) = self.campaign.take() else { return Ok(None) };
+        let roster = self.replay_roster.take().ok_or("Missing incoming campaign roster")?;
+        Ok(Some((browser, roster)))
+    }
+
     pub fn is_replay(&self) -> bool {
         self.campaign.is_none() && self.replay_roster.is_some()
     }
@@ -36,6 +43,14 @@ impl Restore {
 pub(super) enum CampaignSave<'a> {
     Replay(&'a Node),
     Checkpoint(&'a Browser, &'a Node, &'a str),
+}
+
+pub(super) fn save_replay(base: &Path, name: &str, data: &BoardData, players: Players,
+    map: Option<&str>, history: &[Event], roster: Option<&Node>) -> io::Result<()> {
+    // The replay reader starts from this roster even when the scenario has no veterans.
+    let empty = Node::default();
+    save(base, name, data, players, map, history, None, None,
+        Some(CampaignSave::Replay(roster.unwrap_or(&empty))))
 }
 
 pub(super) struct Slot {
@@ -284,6 +299,22 @@ mod tests {
     use rustnoth_gui::session::Session;
 
     #[test]
+    fn saving_an_unfinished_skirmish_as_replay_reopens_at_its_first_command() {
+        let temp = std::env::temp_dir().join(format!("rustnoth-manual-replay-{}", std::process::id()));
+        fs::create_dir_all(temp.join("data/core/images")).unwrap();
+        let board = BoardData::from_source(b"[scenario]\nid=skirmish\n[/scenario]",
+            b"[units]\n[/units]", temp.clone(), temp.clone(), 27).unwrap();
+        let history = [Event::Player(Action::EndTurn, None, None)];
+        save_replay(&temp, "Round one", &board, Players::HotSeat, None, &history, None).unwrap();
+        let (loaded, players) = load(&slots(&temp).unwrap()[0], &temp).unwrap();
+        let opening = loaded.restore.unwrap();
+        assert!(opening.is_replay());
+        assert_eq!(players, Players::HotSeat);
+        assert!(matches!(&opening.events[..], [Event::Player(Action::EndTurn, None, None)]));
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
     fn version_four_keeps_its_recruit_stream_and_authored_objects_on_resave() {
         let temp = std::env::temp_dir().join(format!("rustnoth-legacy-recruit-{}", std::process::id()));
         fs::create_dir_all(temp.join("data/core/images")).unwrap();
@@ -454,10 +485,12 @@ gold=20
         fs::remove_file(file).unwrap();
         fs::remove_dir_all(maps).unwrap();
         let (mut restored, players) = load(&slots(&base).unwrap()[0], &temp).unwrap();
-        let checkpoint = restored.restore.take().unwrap();
+        let mut checkpoint = restored.restore.take().unwrap();
         assert!(!checkpoint.is_replay());
-        let campaign = checkpoint.campaign.unwrap();
-        let mut route = checkpoint.replay_roster.unwrap();
+        checkpoint.watch_replay = true;
+        assert!(checkpoint.take_campaign().unwrap().is_none());
+        checkpoint.watch_replay = false;
+        let (campaign, mut route) = checkpoint.take_campaign().unwrap().unwrap();
         let mut resumed = Session::with_players(restored.scenario.start_campaign(restored.seed, |_| unreachable!(), Some(&mut route)).unwrap(), players);
         for command in checkpoint.events { command.apply(&mut resumed).unwrap(); }
         assert_eq!(resumed.legal_actions(), live.legal_actions());

@@ -4,6 +4,8 @@ const COLUMN_SPACING: f32 = 0.75;
 const ODD_COLUMN_SHIFT: f32 = 0.5;
 const NATIVE_TILE_SIZE: f32 = 72.0;
 const MAX_TILE_SIZE: f32 = 144.0;
+// data/game_config.cfg, Battle for Wesnoth 1.18.8.
+pub const ZOOM_LEVELS: [f32; 9] = [16., 24., 36., 52., 72., 100., 144., 216., 288.];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Viewport {
@@ -108,13 +110,29 @@ impl BoardLayout {
         if factor <= 0.0 || ![x, y, factor].into_iter().all(f32::is_finite) {
             return *self;
         }
-        let tile_size = (self.tile_size * factor).clamp(self.fitted_tile_size, MAX_TILE_SIZE);
+        let tile_size = (self.tile_size * factor).clamp(
+            self.fitted_tile_size.min(self.tile_size),
+            MAX_TILE_SIZE.max(self.tile_size),
+        );
         if tile_size == self.tile_size {
             return *self;
         }
         let scale = tile_size / self.tile_size;
         let [left, top] = self.origin;
         self.with_projection([x + (left - x) * scale, y + (top - y) * scale], tile_size)
+    }
+
+    /// Set an absolute zoom around a map-space center. The stock zoom commands
+    /// can shrink a small map below its fitted size or enlarge tiles to 288px.
+    pub fn with_camera(&self, [x, y, size]: [f32; 3]) -> Self {
+        if size <= 0. || ![x, y, size].into_iter().all(f32::is_finite) {
+            return *self;
+        }
+        let size = size.clamp(self.fitted_tile_size.min(ZOOM_LEVELS[0]), ZOOM_LEVELS[8]);
+        self.with_pan([
+            self.viewport.x + self.viewport.width * 0.5 - x * size,
+            self.viewport.y + self.viewport.height * 0.5 - y * size,
+        ], size, [0., 0.])
     }
 
     /// Translates the board within the fitted viewport, centering any axis that fits.

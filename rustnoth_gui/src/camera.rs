@@ -1,6 +1,6 @@
 use engine_lite::hex::Hex;
 use engine_lite::fixed_match::dialogue::DialogueFocus;
-use rustnoth_gui::layout::{BoardLayout, Viewport};
+use rustnoth_gui::layout::{BoardLayout, Viewport, ZOOM_LEVELS};
 
 mod drag_input;
 pub(crate) use drag_input::{PointerEvent, start_drag_input};
@@ -21,6 +21,7 @@ pub struct BoardCamera {
     drag_capture: Option<drag_input::Capture>,
     last_drag_frame: Option<usize>,
     briefing_velocity: f32,
+    last_nondefault_zoom: Option<f32>,
 }
 
 impl BoardCamera {
@@ -81,11 +82,37 @@ impl BoardCamera {
               (viewport.y + viewport.height/2.0-top)/size, size])
     }
 
-    pub fn restore(&mut self, [x,y,size]: [f32;3]) {
-        if let Some(layout)=self.layout.as_mut() {
-            *layout = layout.zoomed_at([0.0,0.0],size/layout.tile_size());
+    pub fn restore(&mut self, checkpoint: [f32; 3]) {
+        if let Some(layout) = self.layout.as_mut() {
+            *layout = layout.with_camera(checkpoint);
         }
-        self.center_world([x,y]);
+    }
+
+    pub fn step_zoom(&mut self, increase: bool) {
+        let Some([x, y, current]) = self.checkpoint() else { return };
+        let target = if increase {
+            ZOOM_LEVELS.into_iter().find(|&size| size > current)
+        } else {
+            ZOOM_LEVELS.into_iter().rev().find(|&size| size < current)
+        };
+        if let Some(size) = target {
+            self.set_command_zoom([x, y, current], size);
+        }
+    }
+
+    pub fn toggle_default_zoom(&mut self) {
+        let Some(center) = self.checkpoint() else { return };
+        let size = if (center[2] - 72.).abs() < 0.01 {
+            self.last_nondefault_zoom.unwrap_or(36.)
+        } else {
+            72.
+        };
+        self.set_command_zoom(center, size);
+    }
+
+    fn set_command_zoom(&mut self, [x, y, current]: [f32; 3], size: f32) {
+        self.last_nondefault_zoom = Some(if size == 72. { current } else { size });
+        self.restore([x, y, size]);
     }
 
     pub fn show_movement_hex(&mut self, at: Hex) {
@@ -169,6 +196,34 @@ impl BoardCamera {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_zoom_steps_around_the_view_center_and_shares_the_default_toggle() {
+        let mut camera = BoardCamera::default();
+        let area = Viewport { x: 0., y: 20., width: 320., height: 240. };
+        camera.fit(area, 80, 80, false);
+        let focus = Hex { x: 40, y: 40 };
+        camera.open_at(Some(focus));
+        for expected in [100., 144., 216., 288., 288.] {
+            camera.step_zoom(true);
+            assert_eq!(camera.checkpoint().unwrap()[2], expected);
+            assert_eq!(camera.hex_at([160., 140.]), Some(focus));
+        }
+        for expected in [216., 144., 100., 72., 52., 36., 24., 16., 16.] {
+            camera.step_zoom(false);
+            assert_eq!(camera.checkpoint().unwrap()[2], expected);
+            assert_eq!(camera.hex_at([160., 140.]), Some(focus));
+        }
+        camera.toggle_default_zoom();
+        assert_eq!(camera.checkpoint().unwrap()[2], 72.);
+        camera.toggle_default_zoom();
+        assert_eq!(camera.checkpoint().unwrap()[2], 16.);
+
+        camera.fit(area, 2, 2, true);
+        camera.open_at(None);
+        camera.step_zoom(false);
+        assert_eq!(camera.checkpoint().unwrap()[2], 52.);
+    }
 
     #[test]
     fn a_stationary_pointer_scrolls_each_frame_in_both_directions() {

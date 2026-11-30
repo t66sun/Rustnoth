@@ -2,7 +2,7 @@
 mod preview;
 mod widgets;
 
-use super::{Art, dialog, image, preferences::tiled, version};
+use super::{DialogArt, dialog, image, preferences::tiled, version};
 use crate::saved_game::{self, Slot};
 use macroquad::prelude::*;
 use preview::{Date, Preview};
@@ -30,12 +30,12 @@ fn visible(slots: &[Slot], filter: &str, sort: Sort) -> Vec<usize> {
     rows
 }
 
-pub(super) async fn show(root: &Path, art: &Art, behind: impl Fn(f32, f32)) -> Result<(), Box<dyn Error>> {
+pub(super) async fn choose(root: &Path, art: &DialogArt, behind: impl Fn(f32, f32)) -> Result<Option<crate::LoadedGame>, Box<dyn Error>> {
     let directory = saved_game::directory()?;
     let mut slots = saved_game::slots(&directory)?;
     if slots.is_empty() {
         widgets::empty(root, art, behind).await?;
-        return Ok(());
+        return Ok(None);
     }
     let widgets = Widgets::new(root)?;
     let mut locale = super::locale::Locale::load(root, art.locale.selected.clone())?;
@@ -168,14 +168,14 @@ pub(super) async fn show(root: &Path, art: &Art, behind: impl Fn(f32, f32)) -> R
             }
         } else if click(l.cancel()) || is_key_pressed(KeyCode::Escape) {
             set_default_camera();
-            return Ok(());
+            return Ok(None);
         } else if valid.is_some() && (click(l.load()) || double_click || is_key_pressed(KeyCode::Enter)) {
             crate::frame_trace::input("load_input");
             let Some(Ok(mut p)) = preview.take() else { unreachable!() };
             if let Some(restore) = &mut p.data.restore { restore.watch_replay = watch; }
             set_default_camera();
             next_frame().await;
-            return crate::show_board(p.data, p.players).await;
+            return Ok(Some((Box::new(p.data), p.players)));
         } else if selected.is_some() && (click(l.delete()) || !editing && is_key_pressed(KeyCode::Delete)) {
             deleting = true;
         } else if click(l.folder()) {

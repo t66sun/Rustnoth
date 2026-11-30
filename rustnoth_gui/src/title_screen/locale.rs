@@ -92,7 +92,7 @@ impl Catalog {
         self.messages.get(key).map(String::as_str).unwrap_or(key)
     }
 
-    fn plural<'a>(&'a self, singular: &'a str, plural: &'a str, count: u64) -> &'a str {
+    pub(super) fn plural<'a>(&'a self, singular: &'a str, plural: &'a str, count: u64) -> &'a str {
         let fallback = if count == 1 { singular } else { plural };
         let key = format!("{singular}\0{plural}");
         let Some(forms) = self.messages.get(&key) else { return fallback; };

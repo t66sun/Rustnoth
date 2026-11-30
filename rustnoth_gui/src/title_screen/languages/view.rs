@@ -65,7 +65,7 @@ impl Label {
             font: None, point: 0, color: WHITE }
     }
 
-    pub fn new(art: &Art, font: Option<&Font>, text: &str, point: u16, rgb: [u8; 3]) -> Self {
+    pub fn new(art: &crate::title_screen::DialogArt, font: Option<&Font>, text: &str, point: u16, rgb: [u8; 3]) -> Self {
         #[cfg(windows)]
         if let Some(renderer) = &art.text_renderer {
             return Self::pixels(renderer.button(text, point, rgb));

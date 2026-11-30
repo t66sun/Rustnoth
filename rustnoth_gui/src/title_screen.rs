@@ -4,11 +4,14 @@ use std::{error::Error, fs, path::{Path, PathBuf}};
 use engine_lite::wml;
 use macroquad::prelude::*;
 
+mod battle_dialogs;
+pub(crate) use battle_dialogs::{BattleDialog, BattleDialogs};
 mod preferences;
 pub(crate) use preferences::tiled;
 mod hotkeys;
+pub(crate) use hotkeys::native_bindings;
 mod help;
-pub(crate) use help::show_unit;
+pub(crate) use help::{show_board_help, HelpTarget};
 pub(crate) mod locale;
 mod languages;
 pub(crate) use languages::window;
@@ -118,7 +121,7 @@ fn keyboard_focus(current: Option<usize>, count: usize, backward: bool) -> usize
 }
 
 impl TitleScreen {
-    pub(super) async fn run(self, mut fullscreen: bool, mut windowed_size: Vec2) -> Result<(), Box<dyn Error>> {
+    pub(super) async fn run(self) -> Result<(), Box<dyn Error>> {
         let mut bindings = hotkeys::Bindings::load(&self.root)?;
         let selected = crate::display_preferences::config_directory().and_then(|dir| locale::saved(&dir)).unwrap_or_default();
         let mut art = Art::load(&self.root, locale::Locale::load(&self.root, selected)?)?;
@@ -217,7 +220,13 @@ impl TitleScreen {
                 }
                 Some(Command::Load) => {
                     next_frame().await;
-                    error = load_game::show(&self.root, &art, draw_title).await.err().map(|cause| cause.to_string());
+                    let result = match load_game::choose(&self.root, &art, draw_title).await {
+                        Ok(Some((board, players))) => crate::show_board(*board, players, None).await,
+                        Ok(None) => Ok(()),
+                        Err(error) => Err(error),
+                    };
+                    error = result.err().map(|cause| cause.to_string());
+                    bindings = hotkeys::Bindings::load(&self.root)?;
                 }
                 Some(Command::Achievements) => {
                     next_frame().await;
@@ -225,12 +234,15 @@ impl TitleScreen {
                 }
                 Some(Command::Preferences) => {
                     next_frame().await;
-                    let result = preferences::show(&self.root, &art, &mut fullscreen, &mut windowed_size, &mut bindings, draw_title).await;
+                    let result = preferences::show(&self.root, &art, &mut bindings, draw_title).await;
                     error = result.err().map(|cause| cause.to_string());
                 }
                 Some(command @ (Command::Campaigns | Command::Multiplayer | Command::Help | Command::Editor | Command::Credits)) => {
                     next_frame().await;
                     error = self.open(command, &art).await.err().map(|cause| cause.to_string());
+                    if matches!(command, Command::Campaigns | Command::Multiplayer) {
+                        bindings = hotkeys::Bindings::load(&self.root)?;
+                    }
                 }
                 None => {}
             }
@@ -338,22 +350,44 @@ impl ButtonBacking {
 }
 
 struct Art {
-    #[cfg(windows)]
-    text_renderer: Option<tip_pango::Text>,
+    dialog: DialogArt,
     #[cfg(windows)]
     button_labels: button_labels::Cache,
     blurred_panels: std::cell::RefCell<Option<panel_blur::Panels>>,
-    about: version::Footer,
-    locale: locale::Locale,
     language_icons: [Texture2D; 3],
     languages: Vec<locale::Language>,
     background: scaled_art::Artwork,
     map: scaled_art::Artwork,
     logo_shadow: Texture2D,
     logo: Texture2D,
+}
+
+impl std::ops::Deref for Art {
+    type Target = DialogArt;
+    fn deref(&self) -> &DialogArt { &self.dialog }
+}
+
+struct DialogArt {
+    locale: locale::Locale,
+    about: version::Footer,
     buttons: [ButtonBacking; 3],
     font: Option<Font>,
     italic: Option<Font>,
+    #[cfg(windows)]
+    text_renderer: Option<tip_pango::Text>,
+}
+
+impl DialogArt {
+    fn load(root: &Path, locale: locale::Locale) -> Result<Self, Box<dyn Error>> {
+        let (font, italic) = title_fonts(root, &locale.effective);
+        Ok(Self {
+            #[cfg(windows)]
+            text_renderer: tip_pango::Text::load(root, locale.game("Lato")),
+            locale, font, italic,
+            about: version::Footer::load(root)?,
+            buttons: ButtonBacking::load(root)?,
+        })
+    }
 }
 
 fn image(rect: Rect, texture: &Texture2D) {
@@ -448,14 +482,14 @@ impl Art {
         self.map = map;
         self.logo = logo;
         if locale::font_name(&self.locale.effective)!=locale::font_name(&locale.effective) {
-            (self.font,self.italic)=title_fonts(root,&locale.effective);
+            (self.dialog.font,self.dialog.italic)=title_fonts(root,&locale.effective);
         }
         #[cfg(windows)]
         {
-            self.text_renderer = tip_pango::Text::load(root, locale.game("Lato"));
+            self.dialog.text_renderer = tip_pango::Text::load(root, locale.game("Lato"));
             self.button_labels = Default::default();
         }
-        self.locale=locale;
+        self.dialog.locale=locale;
     }
 
     fn command(&self, rect:Rect, cmd:Command, focused:bool, pressed:bool) {
@@ -473,26 +507,21 @@ impl Art {
     }
     fn load(root: &Path, locale: locale::Locale) -> Result<Self, Box<dyn Error>> {
         let texture = |name: &str| load_texture(root, name);
-        let (font, italic) = title_fonts(root, &locale.effective);
         let logo = texture(&locale.logo(root))?;
         let map = localized_map(root, &locale)?;
         Ok(Self {
-            #[cfg(windows)]
-            text_renderer: tip_pango::Text::load(root, locale.game("Lato")),
+            dialog: DialogArt::load(root, locale)?,
             #[cfg(windows)]
             button_labels: Default::default(),
             blurred_panels: Default::default(),
-            about: version::Footer::load(root)?,
             // Partial artwork installations can still show the effective locale identifier.
             languages: locale::list(root).unwrap_or_default(),
-            locale, language_icons: [texture("images/icons/action/language_25.png")?,
+            language_icons: [texture("images/icons/action/language_25.png")?,
                 texture("images/icons/action/language_25-active.png")?,texture("images/icons/action/language_25-pressed.png")?],
             background: scaled_art::Artwork::new(crate::artwork::rgba(
                 &read_file(&root.join("data/core/images/maps/background.webp"))?)?),
             map,
             logo_shadow: texture("images/misc/logo-bg.png")?, logo,
-            buttons: ButtonBacking::load(root)?,
-            font, italic,
         })
     }
 
@@ -550,6 +579,9 @@ impl Art {
         buttons
     }
 
+}
+
+impl DialogArt {
     fn button_frame(&self, rect: Rect, focused: bool, pressed: bool) {
         use button_canvas::State;
         let state = if pressed { State::Pressed } else if focused { State::Focused } else { State::Enabled };
