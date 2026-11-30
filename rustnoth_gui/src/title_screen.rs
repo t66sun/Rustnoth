@@ -7,6 +7,7 @@ use macroquad::prelude::*;
 mod preferences;
 pub(crate) use preferences::tiled;
 mod hotkeys;
+pub(crate) use hotkeys::native_bindings;
 mod help;
 pub(crate) use help::show_unit;
 pub(crate) mod locale;

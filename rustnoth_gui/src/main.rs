@@ -382,7 +382,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
     let mut end_report_shown = false;
     // Replay playback returns above. Read the award from the original scenario.
     let mut tutorial_award = data.lesson.as_ref().and_then(|lesson| lesson.victory_award).or(data.tutorial_award);
-    let top_art = map_menus::Art::new(&data.wesnoth_root);
+    let mut top_art = map_menus::Art::new(&data.wesnoth_root, &locale, art.font.as_ref());
     let mut top_menu = map_menus::State::default();
     // Combat plays after the action is committed. Keep the controls the viewer
     // last saw until the final strike or a skip returns to the updated board.
@@ -429,8 +429,9 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             }
             commands.push(map_menus::Command::Describe(at));
         }
+        top_art.prepare(&commands, &locale, art.font.as_ref());
         let auto_objectives = !walking && session.has_objective_notice();
-        let top = if walking || dialogue_open || auto_objectives { map_menus::Response {handled:false,command:None} } else { top_menu.input(&commands) };
+        let top = if walking || dialogue_open || auto_objectives { map_menus::Response {handled:false,command:None} } else { top_menu.input(&commands, &top_art) };
         let show_objectives = auto_objectives || session.has_authored_objectives() && !walking && !dialogue_open
             && (top.command == Some(map_menus::Command::Objectives) || !top.handled && render::objectives::hotkey());
         let unit_list = top.command == Some(map_menus::Command::UnitList)

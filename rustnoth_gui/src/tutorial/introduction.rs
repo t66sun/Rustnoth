@@ -154,7 +154,7 @@ pub(crate) async fn choose(document: &Node, core: &[u8], maps: &Path, root: &Pat
     camera.update(render::board_viewport(), view, false);
     camera.open_at(Some(keep));
     let menus = map_menus::State::default();
-    let menu_art = map_menus::Art::new(root);
+    let menu_art = map_menus::Art::new(root, &locale, art.font.as_ref());
     let mut picker = Picker::load(root, art.font.as_ref(), &mut locale)?;
     let mut introduction = true;
     let mut page = 0;
