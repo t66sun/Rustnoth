@@ -60,19 +60,24 @@ pub(super) fn modifier_down() -> bool {
 }
 
 pub(super) async fn confirm(root: &Path, locale: &Locale, prompt: &str) -> bool {
+    confirm_titled(root, locale, "", prompt).await
+}
+
+pub(super) async fn confirm_titled(root: &Path, locale: &Locale, title: &str, prompt: &str) -> bool {
     let background = dialog::Backdrop::capture(FilterMode::Linear);
     let skin = dialog::Skin::load(root);
     let font = skin.font.as_ref();
     let text = locale.game(prompt);
     let width = (measure_text(text, font, 16, 1.0).width + 44.0).clamp(260.0, 800.0);
     let lines = title_screen::wrap(text, font, width - 44.0);
-    let height = 86.0 + lines.len() as f32 * 21.0;
+    let heading = if title.is_empty() { 0. } else { 40. };
+    let height = heading + 86.0 + lines.len() as f32 * 21.0;
     let mut yes_selected = true;
     next_frame().await;
     loop {
-        let (r, mouse) = skin.frame("", width, height, background.texture());
+        let (r, mouse) = skin.frame(title, width, height, background.texture());
         for (i, line) in lines.iter().enumerate() {
-            dialog::text(font, line, r.x + 22.0, r.y + 33.0 + i as f32 * 21.0, 16, dialog::PALE);
+            dialog::text(font, line, r.x + 22.0, r.y + heading + 33.0 + i as f32 * 21.0, 16, dialog::PALE);
         }
         let no = Rect::new(r.right() - 115.0, r.bottom() - 43.0, 100.0, 30.0);
         let yes = Rect::new(no.x - 110.0, no.y, no.w, no.h);

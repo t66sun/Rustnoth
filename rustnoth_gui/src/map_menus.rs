@@ -14,12 +14,16 @@ enum Group {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Command {
     Objectives,
+    StatusTable,
     UnitList,
     Dialog(BattleDialog),
     Save,
+    SaveReplay,
     Quit,
+    QuitDesktop,
     NextUnit,
     ShowEnemyMoves,
+    BestEnemyMoves,
     DelayShroud(bool),
     UpdateShroud,
     Recruit,
@@ -27,6 +31,8 @@ pub(super) enum Command {
     RecallAt(Hex),
     DescribeTerrain(Hex),
     Describe(Hex),
+    SetLabel(Hex),
+    ClearLabels,
     Disband,
     Recall,
     Undo,
@@ -42,10 +48,14 @@ impl Command {
         match self {
             Self::UnitList => ("unitlist", "Unit List"),
             Self::Objectives => ("objectives", "Objectives"),
+            Self::StatusTable => ("statustable", "Status Table"),
             Self::Save => ("save", "Save Game"),
+            Self::SaveReplay => ("savereplay", "Save Replay"),
             Self::Quit => ("quit", "Quit to Menu"),
+            Self::QuitDesktop => ("quit-to-desktop", "Quit to Desktop"),
             Self::NextUnit => ("cycle", "Next Unit"),
             Self::ShowEnemyMoves => ("showenemymoves", "Show Enemy Moves"),
+            Self::BestEnemyMoves => ("bestenemymoves", "Best Possible Enemy Moves"),
             Self::DelayShroud(_) => ("delayshroud", "Delay Shroud Updates"),
             Self::UpdateShroud => ("updateshroud", "Update Shroud Now"),
             Self::Recruit | Self::RecruitAt(_) => ("recruit", "Recruit"),
@@ -63,6 +73,8 @@ impl Command {
             Self::ZoomOut => ("zoomout", "Zoom Out"),
             Self::ZoomDefault => ("zoomdefault", "Default Zoom"),
             Self::DescribeTerrain(_) => ("describeterrain", "Terrain Description"),
+            Self::SetLabel(_) => ("labelterrain", "Set Label"),
+            Self::ClearLabels => ("clearlabels", "Clear Labels"),
         }
     }
 }
@@ -165,13 +177,16 @@ pub(super) fn available(objectives: bool, units: bool, can_cycle: bool, actions:
         commands.push(Command::Objectives)
     }
     commands.push(Command::Dialog(BattleDialog::Achievements));
+    commands.push(Command::StatusTable);
     if units { commands.push(Command::UnitList); }
     commands.extend([
         Command::Dialog(BattleDialog::Load),
         Command::Save,
+        Command::SaveReplay,
         Command::Dialog(BattleDialog::Preferences),
         Command::Dialog(BattleDialog::Help),
         Command::Quit,
+        Command::QuitDesktop,
     ]);
     if can_cycle {
         commands.push(Command::NextUnit)
@@ -228,6 +243,8 @@ pub(super) fn order_shortcut(commands: &[Command], pressed: impl Fn(KeyCode) -> 
         Command::NextUnit
     } else if !shift && !alt && recruit_mod && pressed(R) {
         Command::Recruit
+    } else if !shift && alt && !ctrl && !cmd && pressed(S) {
+        Command::StatusTable
     } else if !shift && alt && !ctrl && !cmd && pressed(R) {
         Command::Recall
     } else {
@@ -241,16 +258,18 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
         .iter()
         .copied()
         .filter(|c| match group {
-            Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::UnitList | Command::Save | Command::Quit),
-            Group::Actions => matches!(c, Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::ShowEnemyMoves | Command::DelayShroud(_) | Command::UpdateShroud),
-            Group::Context => matches!(c, Command::Undo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::RecruitAt(_) | Command::RecallAt(_)),
+            Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::StatusTable | Command::UnitList | Command::Save | Command::SaveReplay | Command::Quit | Command::QuitDesktop),
+            Group::Actions => matches!(c, Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::ShowEnemyMoves | Command::BestEnemyMoves | Command::DelayShroud(_) | Command::UpdateShroud),
+            Group::Context => matches!(c, Command::Undo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::RecruitAt(_) | Command::RecallAt(_) | Command::SetLabel(_) | Command::ClearLabels),
         })
         .collect();
     if group == Group::Context {
-        entries.sort_by_key(|c| match c {
-            Command::RecruitAt(_) => 0, Command::RecallAt(_) => 1, Command::Undo => 2, _ => 3,
-        });
         entries.extend(Command::ZOOM);
+        entries.sort_by_key(|c| match c {
+            Command::RecruitAt(_) => 0, Command::RecallAt(_) => 1, Command::Undo => 2,
+            Command::DescribeTerrain(_) => 3, Command::Describe(_) => 4,
+            Command::SetLabel(_) => 6, Command::ClearLabels => 7, _ => 5,
+        });
         entries.extend(commands.iter().copied().filter(|c| matches!(c, Command::DelayShroud(_) | Command::UpdateShroud)));
     } else if group == Group::Actions {
         entries.sort_by_key(|c| match c {
@@ -565,9 +584,10 @@ mod tests {
         use BattleDialog::*;
         use Command::*;
         assert_eq!(items(Group::Menu, &available(true, true, true, &[])),
-            [Objectives, Dialog(Achievements), UnitList, Dialog(Load), Save, Dialog(Preferences), Dialog(Help), Quit]);
+            [Objectives, Dialog(Achievements), StatusTable, UnitList, Dialog(Load), Save, SaveReplay, Dialog(Preferences), Dialog(Help), Quit, QuitDesktop]);
         assert_eq!(items(Group::Menu, &available(false, false, false, &[])),
-            [Dialog(Achievements), Dialog(Load), Save, Dialog(Preferences), Dialog(Help), Quit]);
+            [Dialog(Achievements), StatusTable, Dialog(Load), Save, SaveReplay, Dialog(Preferences), Dialog(Help), Quit, QuitDesktop]);
+        assert_eq!(order_shortcut(&[StatusTable], |key| key == KeyCode::S, |key| key == KeyCode::LeftAlt), Some(StatusTable));
     }
 
     #[test]
