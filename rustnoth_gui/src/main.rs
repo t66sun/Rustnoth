@@ -431,7 +431,11 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             }
         }
         let auto_objectives = !walking && session.has_objective_notice();
-        let top = if walking || dialogue_open || auto_objectives { map_menus::Response {handled:false,command:None} } else { top_menu.input(&commands) };
+        let mut top = if walking || dialogue_open || auto_objectives { map_menus::Response {handled:false,command:None} } else { top_menu.input(&commands) };
+        let keyboard_order = !walking && !dialogue_open && !auto_objectives && !top.handled && menu.is_none();
+        if keyboard_order && let Some(command) = map_menus::order_shortcut(&commands, is_key_pressed, is_key_down) {
+            top = map_menus::Response { handled: true, command: Some(command) };
+        }
         let show_objectives = auto_objectives || session.has_authored_objectives() && !walking && !dialogue_open
             && (top.command == Some(map_menus::Command::Objectives) || !top.handled && render::objectives::hotkey());
         let unit_list = top.command == Some(map_menus::Command::UnitList)
@@ -504,7 +508,8 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             Some(cmd @ (map_menus::Command::Recruit | map_menus::Command::RecruitAt(_) | map_menus::Command::Recall | map_menus::Command::RecallAt(_))) => {
                 let target = match cmd {
                     map_menus::Command::RecruitAt(hex) | map_menus::Command::RecallAt(hex) => Some(hex),
-                    _ => map_menus::destination(cmd, session.legal_actions(), selection.unit()),
+                    _ => map_menus::destination(cmd, session.legal_actions(),
+                        if keyboard_order { hovered.or(selection.unit()) } else { selection.unit() }),
                 };
                 if let Some(view) = session.observation()
                     && let Some(hex) = target {
