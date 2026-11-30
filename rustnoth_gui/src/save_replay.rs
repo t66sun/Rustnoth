@@ -10,6 +10,7 @@ use std::io;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
+    Rename(Hex, String),
     Player(Action, Option<String>, Option<u32>),
     Computer(Option<u32>),
     Dismiss,
@@ -36,6 +37,7 @@ pub fn invalid(reason: &str) -> io::Error {
 impl Event {
     pub fn apply(&self, session: &mut Session<'_>) -> Result<(), Box<dyn std::error::Error>> {
         match self {
+            Self::Rename(position, name) if session.rename_unit(*position, name) => {}
             Self::Player(action, choice, seed) => {
                 session.apply_with_seed(action.clone(), choice.as_deref(), None, *seed)?;
             }
@@ -60,6 +62,11 @@ impl Event {
             set(n, y, p.y)
         };
         let kind = match self {
+            Self::Rename(position, name) => {
+                at(&mut node, "x", "y", *position);
+                set(&mut node, "name", name);
+                "rename"
+            }
             Self::Computer(_) => "computer",
             Self::Dismiss => "dismiss_dialogue",
             Self::ObjectivesSeen => "objectives_seen",
@@ -132,6 +139,7 @@ impl Event {
         }
         .map(|s| s.parse::<u32>()).transpose().map_err(|_| invalid("Invalid saved command seed"))?;
         let action = match kind {
+            "rename" => return Ok(Self::Rename(hex("x", "y")?, field("name")?.to_owned())),
             "computer" => return Ok(Self::Computer(seed)),
             "dismiss_dialogue" => return Ok(Self::Dismiss),
             "objectives_seen" => return Ok(Self::ObjectivesSeen),

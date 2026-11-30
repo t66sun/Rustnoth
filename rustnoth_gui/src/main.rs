@@ -477,6 +477,9 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             if let Some(command) = terrain_command { commands.push(command); }
             if let Some(at) = described {
                 commands.push(map_menus::Command::Describe(at));
+                if session.renamable_name(at).is_some() {
+                    commands.push(map_menus::Command::Rename(at));
+                }
             }
         }
         if let Some(delayed) = session.shroud_updates_delayed() {
@@ -535,6 +538,10 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             None if !modal_input && menu.is_none() => map_labels::shortcut(&commands),
             _ => None,
         };
+        let rename = match top.command {
+            Some(map_menus::Command::Rename(at)) => Some(at),
+            _ => None,
+        };
         let quit = match top.command {
             Some(map_menus::Command::Quit) => Some(quit::Destination::Title),
             Some(map_menus::Command::QuitDesktop) => Some(quit::Destination::Desktop),
@@ -544,7 +551,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             }
             _ => None,
         };
-        let input_blocked = modal_input || save || describe.is_some() || label_action.is_some() || quit.is_some();
+        let input_blocked = modal_input || save || describe.is_some() || label_action.is_some() || rename.is_some() || quit.is_some();
         if !input_blocked && is_key_pressed(KeyCode::G)
             && (is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl)
                 || cfg!(target_os = "macos") && (is_key_down(KeyCode::LeftSuper) || is_key_down(KeyCode::RightSuper))) {
@@ -981,6 +988,14 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             next_frame().await;
             continue;
         }
+        if let Some(at) = rename && let Some(current) = session.renamable_name(at) {
+            if let Some(name) = dialog::edit_text::unit_name(&data.wesnoth_root, &locale, art.font.as_ref(), current).await
+                && session.rename_unit(at, &name) {
+                art.clear_unit_report();
+            }
+            next_frame().await;
+            continue;
+        }
         if let Some(target) = describe {
             if let Err(error) = title_screen::show_board_help(&data, session.observation(), Some(target), &mut locale).await {
                 message = Some(error.to_string());
@@ -992,7 +1007,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             match command {
                 map_menus::Command::SetLabel(at) => {
                     let current = data.labels.text(at, view);
-                    if let Some((text, team)) = map_labels::edit(&data.wesnoth_root, &locale, art.font.as_ref(), current, team_only).await {
+                    if let Some((text, team)) = dialog::edit_text::map_label(&data.wesnoth_root, &locale, art.font.as_ref(), current, team_only).await {
                         data.labels.place(at, view, team, text, art.label_side_color(view.side));
                     }
                 }

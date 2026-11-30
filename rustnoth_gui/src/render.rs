@@ -377,6 +377,8 @@ impl BoardArt {
                 });
         }
     }
+
+    pub fn clear_unit_report(&mut self) { self.frame.clear_unit_report(); }
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
