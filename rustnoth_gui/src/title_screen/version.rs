@@ -2,7 +2,7 @@ use super::{Art, dialog, image, load_texture, locale::Locale};
 use macroquad::prelude::*;
 use std::{env, error::Error, path::{Path, PathBuf}};
 
-const WESNOTH_VERSION: &str = "1.18.8";
+pub(crate) const WESNOTH_VERSION: &str = "1.18.8";
 
 pub(super) fn footer_bounds(height: f32) -> Rect {
     // The 25px button is centered in the 31px footer row above a 10px margin.

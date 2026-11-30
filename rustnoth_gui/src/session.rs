@@ -2,6 +2,8 @@ mod action_hints;
 mod enemy_moves;
 #[cfg(test)]
 mod scenario_menu_tests;
+mod undo;
+pub mod whiteboard;
 pub mod replay_audit;
 
 pub use action_hints::ActionHints;
@@ -71,9 +73,11 @@ pub struct Session<'rules> {
     tutorial_undo: Option<(usize, Hex, engine_lite::wml::Value)>,
     players: Players,
     history: Vec<crate::save_replay::Event>,
+    redo: undo::Redo,
     economy: Option<engine_lite::income::EconomyReport>,
     attack_cursor: crate::attack_route::Cursor,
     enemy_moves: enemy_moves::Display,
+    pub whiteboard: whiteboard::Whiteboard,
     hovered_move: Option<(Hex, Hex)>,
     route: Option<engine_lite::fixed_match::move_preview::MovePreview>,
     computer_action: Option<Action>,
@@ -88,11 +92,14 @@ impl<'rules> Session<'rules> {
         Self::with_players(game, Players::HotSeat)
     }
 
-    pub fn with_players(game: FixedMatch<'rules>, players: Players) -> Self {
+    pub fn with_players(mut game: FixedMatch<'rules>, players: Players) -> Self {
+        game.enable_statistics();
         let mut session = Self {
             economy: None, tutorial_hint: String::new(), tutorial_undo: None,
             animate_combat: false, live_command_seed: None, seed_moves_and_recruits: false, last_combat: None,
             enemy_moves: Default::default(),
+            redo: Default::default(),
+            whiteboard: Default::default(),
             attack_cursor: Default::default(), hovered_move: None, route: None,
             dialogue: Default::default(), game, players, history: Vec::new(), observation: None, legal_actions: Vec::new(), computer_action: None,
             action_hints: RefCell::default(),
@@ -143,6 +150,7 @@ impl<'rules> Session<'rules> {
             }
         }
         self.economy = self.observation.as_ref().and_then(|view| self.game.economy_for(view));
+        self.whiteboard.refresh(&self.game, &self.legal_actions);
         if let Some(viewer) = self.observation.as_ref().map(|view| view.side) {
             self.collect_presentation(viewer, true);
         }
@@ -173,6 +181,10 @@ impl<'rules> Session<'rules> {
     pub fn side_status(&self) -> Vec<engine_lite::fixed_match::status_table::SideStatus> {
         self.observation().map(|v| self.game.status_table(v, |side| self.players.controller(&self.game, side)))
             .unwrap_or_default()
+    }
+
+    pub fn statistics(&self) -> Option<&engine_lite::fixed_match::statistics::SideStatistics> {
+        self.game.statistics(self.observation()?.side)
     }
 
     pub fn history(&self) -> &[crate::save_replay::Event] { &self.history }
@@ -334,6 +346,7 @@ impl<'rules> Session<'rules> {
             self.computer_action = Some(Action::EndTurn);
         }
         self.history.push(crate::save_replay::Event::Computer(seed));
+        self.redo = Default::default();
         self.tutorial_undo = None;
         let _ = self.game.take_tutorial_undo_print();
         Ok(Some(action))
@@ -358,6 +371,7 @@ impl<'rules> Session<'rules> {
         Some(self.game.linger_time()?.color)
     }
     pub fn save_victory_replay(&self) -> bool { self.game.save_victory_replay() }
+    pub fn save_next_scenario_start(&self) -> bool { self.game.save_next_scenario_start() }
 
     pub fn retained_gold(&self) -> Option<i64> {
         self.game.retained_gold(self.observation.as_ref()?.side)
@@ -451,6 +465,10 @@ impl<'rules> Session<'rules> {
 
     pub fn known_border(&self) -> engine_lite::map::KnownBorder<'_> {
         self.observation.as_ref().map(|view| self.game.known_border(view.side)).unwrap_or_default()
+    }
+
+    pub fn export_map(&self) -> Option<String> {
+        self.observation.as_ref().map(|view| self.game.export_map(view))
     }
 
     pub fn map_item_images(&self) -> Vec<(Hex, &str)> {
@@ -573,6 +591,7 @@ impl<'rules> Session<'rules> {
             _ => None,
         };
         self.history.push(crate::save_replay::Event::Player(action, attacker.map(str::to_owned), seed));
+        self.redo = Default::default();
         self.refresh();
         Ok(state)
     }
@@ -652,6 +671,18 @@ type=Scout
         assert!(game.toggle_shroud_updates());
         game.apply(Action::Move { from: at(0), to: at(3) }).unwrap();
         let enemy = |session: &Session<'_>| session.observation().unwrap().units.iter().any(|u| u.side == 2);
+        assert!(game.can_undo_move());
+        let mut immediate = start();
+        immediate.apply(Action::Move { from: at(0), to: at(1) }).unwrap();
+        assert!(!immediate.can_undo_move());
+        // Cancel the pending move, then commit sight. Its undone route must stay secret.
+        let mut canceled = start();
+        canceled.toggle_shroud_updates();
+        canceled.apply(Action::Move { from: at(0), to: at(3) }).unwrap();
+        assert_eq!(canceled.undo_move(|| Ok(start())).unwrap(), Some(at(0)));
+        assert!(canceled.update_shroud_now());
+        assert!(!enemy(&canceled));
+        assert!(canceled.redo_moves().is_empty());
         assert!(!enemy(&game));
         assert!(!game.legal_actions().iter().any(|a| matches!(a, Action::Attack(_))));
 
@@ -660,6 +691,7 @@ type=Scout
         assert_eq!(resumed.shroud_updates_delayed(), Some(true));
         assert!(!enemy(&resumed));
         assert!(game.update_shroud_now());
+        assert!(!game.can_undo_move());
         Event::decode(&game.history().last().unwrap().encode()).unwrap().apply(&mut resumed).unwrap();
         assert_eq!(game.observation(), resumed.observation());
         assert!(enemy(&resumed));

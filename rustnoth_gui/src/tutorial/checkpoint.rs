@@ -50,17 +50,7 @@ impl Lesson {
     {
         self.start(session, root, locale);
         for event in events {
-            session.dismiss_local_dialogue();
-            let weapon = match event {
-                Event::Player(action, ..) => self.weapon_hint(session, action),
-                _ => None,
-            };
-            event.apply(session)?;
-            match event {
-                Event::Player(..) => self.after_player(session, weapon),
-                Event::Computer(_) => self.after_computer(session),
-                _ => {}
-            }
+            self.replay_event(session,event)?;
         }
         session.dismiss_local_dialogue();
         // Clicks and undo update presentation without adding referee commands.
@@ -68,6 +58,21 @@ impl Lesson {
         if hints.weapon_selection_seen { self.weapons.select_student = None; }
         self.show_undo_prompt = hints.show_undo;
         session.set_tutorial_hint(&opening::node(&[("message", &hints.floating_hint)]));
+        Ok(())
+    }
+
+    pub(crate) fn replay_event(&mut self, session: &mut Session<'_>, event: &Event) -> Result<(), Box<dyn Error>> {
+        session.dismiss_local_dialogue();
+        let weapon = match event {
+            Event::Player(action, ..) => self.weapon_hint(session, action),
+            _ => None,
+        };
+        event.apply(session)?;
+        match event {
+            Event::Player(..) => self.after_player(session, weapon),
+            Event::Computer(_) => self.after_computer(session),
+            _ => {}
+        }
         Ok(())
     }
 }

@@ -47,6 +47,7 @@ pub mod move_preview;
 pub mod enemy_moves;
 pub mod unit_report;
 pub mod status_table;
+pub mod statistics;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Action {
@@ -154,6 +155,7 @@ impl<'a> DecisionPositions<'a> {
 ///
 /// It ends when no surviving leaders are enemies or the scenario reaches the round limit.
 pub struct FixedMatch<'data> {
+    statistics: Vec<statistics::SideStatistics>,
     scenario: ScenarioStart<'data>,
     rules: Rules<'data>,
     rng: ReplayRng,
@@ -161,12 +163,14 @@ pub struct FixedMatch<'data> {
     show_end_report: bool,
     linger_mode: bool,
     replay_save: bool,
+    prescenario_save: bool,
     current_round: i32,
     kill_stack: Vec<Hex>,
     firing_enemies_defeated: bool,
     village_owners: BTreeMap<Hex, usize>,
     vision: Vec<VisibilityMask>,
     deferred_sight: BTreeSet<Hex>,
+    last_move_reversible: bool,
     presentation: Vec<(Vec<usize>, dialogue::Presentation)>,
     tutorial_print: Option<crate::wml::Node>,
     tutorial_undo_print: Option<crate::wml::Value>,
@@ -214,9 +218,12 @@ impl<'data> FixedMatch<'data> {
             show_end_report: true,
             linger_mode: true,
             replay_save: true,
+            prescenario_save: true,
             current_round: scenario.start_round,
             kill_stack: Vec::new(),
             deferred_sight: BTreeSet::new(),
+            statistics: Vec::new(),
+            last_move_reversible: false,
             firing_enemies_defeated: false,
             vision: scenario.sides.iter().map(|side| VisibilityMask::from_side(map, side)).collect(),
             state: MatchState::Playing(Turn {
@@ -372,11 +379,12 @@ impl<'data> FixedMatch<'data> {
                     self.scenario.last_round = change.apply(self.scenario.last_round);
                     continue;
                 }
-                BoardChange::EndLevel { victory, report, linger, replay_save, next_scenario, gold } => {
+                BoardChange::EndLevel { victory, report, linger, replay_save, prescenario_save, next_scenario, gold } => {
                     if matches!(self.state, MatchState::Playing(_)) {
                         self.show_end_report = report;
                         self.linger_mode = linger;
                         self.replay_save = replay_save;
+                        self.prescenario_save = prescenario_save;
                         for (treasury, settings) in self.scenario.treasuries.iter_mut().zip(gold) {
                             treasury.override_with(settings);
                         }
@@ -536,6 +544,7 @@ impl<'data> FixedMatch<'data> {
     }
 
     pub fn save_victory_replay(&self) -> bool { self.replay_save && self.human_won() }
+    pub fn save_next_scenario_start(&self) -> bool { self.prescenario_save && self.next_scenario_after_victory().is_some() }
 
     pub fn human_won(&self) -> bool {
         let human_won = |side: usize| self.scenario.sides[side - 1].controller == crate::scenario_sides::SideController::Human;
@@ -713,8 +722,9 @@ impl<'data> FixedMatch<'data> {
         }
         let rng_before = self.rng.seed_and_calls();
         let handlers_before = self.scenario.events.handlers_run;
+        let mut reversible_move = false;
         match action {
-            Action::Move { from, to } => self.walk(turn.side, from, to, movement_trace)?,
+            Action::Move { from, to } => reversible_move = self.walk(turn.side, from, to, movement_trace)?,
             Action::Attack(choice) => {
                 if self.scenario.board.unit_at(choice.to).is_some()
                     && !self.unit_visible_on_known_hex(turn.side, choice.to)
@@ -732,8 +742,11 @@ impl<'data> FixedMatch<'data> {
                 self.commit_deferred_sight(turn.side);
                 if self.apply_scenario_attack(turn, attack, display)? {
                     let board = &mut self.scenario.board;
-                    board.advance_after_combat(choice.from, attacker, supports_unit);
-                    board.advance_after_combat(choice.to, defender, supports_unit);
+                    for (at, preferred) in [(choice.from, attacker), (choice.to, defender)] {
+                        board.advance_after_combat(at, preferred, supports_unit, |side, kind| {
+                            if let Some(stats) = self.statistics.get_mut(side - 1) { stats.advancements.add(kind); }
+                        });
+                    }
                 }
                 self.refog(defender_side);
                 self.reveal_travelled_hexes(choice.from, [choice.from]);
@@ -783,6 +796,9 @@ impl<'data> FixedMatch<'data> {
                         return Err(MatchError::EmptyTurnController);
                     }
                     self.state = MatchState::Playing(next);
+                    if let Some(stats) = self.statistics.get_mut(next.side-1) {
+                        stats.turn = Default::default();
+                    }
                     self.current_round = next.round;
                     self.with_events(|events, state| events.begin_turn(next, end_round, state))?;
                     if !matches!(self.state, MatchState::Playing(_)) { return Ok(self.state()); }
@@ -800,12 +816,16 @@ impl<'data> FixedMatch<'data> {
         }
         // Native finishes a non-undoable command by committing the pending routes,
         // including a recruit with random traits or a matching WML movement event.
-        if !self.deferred_sight.is_empty()
-            && (self.rng.seed_and_calls() != rng_before || self.scenario.events.handlers_run != handlers_before)
-        {
+        let triggered = self.rng.seed_and_calls() != rng_before || self.scenario.events.handlers_run != handlers_before;
+        self.last_move_reversible = reversible_move && !triggered;
+        if triggered && !self.deferred_sight.is_empty() {
             self.commit_deferred_sight(turn.side);
         }
         Ok(self.state())
+    }
+
+    pub fn last_move_reversible(&self) -> bool {
+        self.last_move_reversible && matches!(self.state, MatchState::Playing(_))
     }
 
     fn fire_unit_event(&mut self, name: &str, position: Hex) -> Result<(), MatchError> {
@@ -1340,6 +1360,7 @@ Xv,Xv,Xv,Xv"
         let mut game = start_game();
 
         let from = Hex { x: 0, y: 0 };
+        game.enable_statistics();
         let to = Hex { x: 1, y: 0 };
         let attack = AttackChoice { from, to, weapon: 0 };
         assert_eq!(
@@ -1365,6 +1386,14 @@ Xv,Xv,Xv,Xv"
             (defender.id.as_deref(), defender.side, defender.can_recruit),
             (Some("East"), 2, true)
         );
+        assert_eq!(game.statistics(1).unwrap().advancements.kinds["Veteran"], 1);
+        assert_eq!(game.statistics(1).unwrap().advancements.kinds["Champion"], 1);
+        assert_eq!(game.statistics(2).unwrap().advancements.kinds["Veteran"], 1);
+        assert!(!game.statistics(2).unwrap().turn[1].chances.is_empty());
+        game.step(Action::EndTurn).unwrap();
+        assert!(game.statistics(2).unwrap().turn[1].chances.is_empty());
+        assert!(!game.statistics(2).unwrap().overall[1].chances.is_empty());
+        assert!(!game.statistics(1).unwrap().turn[0].chances.is_empty());
 
         let mut game = start_game();
         let before = game.audit_snapshot();

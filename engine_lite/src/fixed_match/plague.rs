@@ -52,8 +52,17 @@ impl FixedMatch<'_> {
         let sides = &self.scenario.sides;
         // Native attack_end runs before combat XP is paid to the survivors.
         let prior_experience = self.scenario.board.unit_at(from).expect("validated attacker").experience;
+        let mut local_trace = Vec::new();
+        let combatants = (!self.statistics.is_empty()).then(|| [from, to].map(|at| {
+            let unit = self.scenario.board.unit_at(at).expect("validated participant");
+            (unit.side, unit.unit_type, unit.hitpoints as u32)
+        }));
+        let mut trace = display.or_else(|| combatants.is_some().then_some(&mut local_trace));
         let result = self.scenario.board.resolve_started_attack(attack,
-            |first, second| sides[first - 1].is_enemy(&sides[second - 1]), &mut self.rng, display)?;
+            |first, second| sides[first - 1].is_enemy(&sides[second - 1]), &mut self.rng, trace.as_deref_mut())?;
+        if let (Some(combatants), Some(trace)) = (combatants, trace) {
+            super::statistics::record_fight(&mut self.statistics, combatants, trace);
+        }
         self.fire_units_event("attack_end", from, Some(to))?;
         if let Some(lesson) = &mut self.scenario.events.wounded
             && let (Some(attacker), Some(defender)) = (self.scenario.board.unit_at(from), self.scenario.board.unit_at(to))
@@ -211,6 +220,27 @@ Xv,Xv,Xv,Xv"
 
     fn fight(game: &mut super::super::FixedMatch<'_>) -> MatchState {
         game.step(Action::Attack(AttackChoice { from: WEST, to: EAST, weapon: 0 })).unwrap()
+    }
+
+    #[test]
+    fn statistics_count_the_resolved_blow_only_for_its_two_participants() {
+        let bundle = scenario("id=fallen", "Gg", false, "type=Walking Corpse",
+            "[side]\nside=3\ncontroller=null\nno_leader=yes\nteam_name=neutral\nfog=yes\nshroud=yes\n[/side]");
+        let mut game = bundle.start(3, |_| unreachable!()).unwrap();
+        game.enable_statistics();
+        fight(&mut game);
+        let own = game.statistics(1).unwrap();
+        assert_eq!(own.kills.kinds["Victim"],1);
+        assert_eq!(own.overall[0].damage,3);
+        assert_eq!(own.turn[0].expected_damage,300);
+        assert_eq!(own.overall[0].chances[&100],(1,1));
+        let enemy = game.statistics(2).unwrap();
+        assert_eq!(enemy.losses.kinds["Victim"],1);
+        assert_eq!(enemy.overall[1].damage,3);
+        assert_eq!(enemy.turn[1].chances[&100],(1,1));
+        let observer = game.statistics(3).unwrap();
+        assert!(observer.kills.kinds.is_empty());
+        assert!(observer.overall.iter().all(|s| s.chances.is_empty()));
     }
 
     #[test]
