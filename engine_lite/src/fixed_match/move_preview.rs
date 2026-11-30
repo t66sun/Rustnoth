@@ -12,7 +12,17 @@ pub struct MovePreview {
     pub hidden: bool,
 }
 
+/// Identity for a pending order in case an event replaces the unit at its origin.
+#[derive(PartialEq, Eq)]
+pub struct PlannedMover(u64);
+
 impl FixedMatch<'_> {
+    pub fn planned_mover(&self, from: Hex) -> Option<PlannedMover> {
+        let MatchState::Playing(turn) = self.state else { return None };
+        let unit = self.scenario.board.unit_at(from)?;
+        (unit.side == turn.side).then_some(PlannedMover(unit.serial))
+    }
+
     pub fn move_preview(&self, from: Hex, to: Hex) -> Option<MovePreview> {
         let MatchState::Playing(turn) = self.state else {
             return None;

@@ -62,6 +62,7 @@ fn topic(root: &Path, assets: &AssetCatalog, rules: &Bundle, unit: &UnitType,
 }
 
 pub(crate) enum HelpTarget {
+    SaveLoad,
     Unit(String),
     Terrain(String),
 }
@@ -70,7 +71,10 @@ pub(crate) async fn show_board_help(data: &BoardData, view: Option<&Observation>
     locale: &mut Locale) -> Result<(), Box<dyn Error>> {
     let root = &data.wesnoth_root;
     let board = crate::dialog::Backdrop::capture(FilterMode::Nearest);
-    let mut book = Book::read(&data.core)?;
+    let mut book = Book::read_with(&data.core, |id, node| (id == "saveload").then(|| Topic {
+        title: locale.attribute(root,node,"title","Save-loading"),
+        spans: book::markup(&locale.attribute(root,node,"text","")),
+    }))?;
     let mut textures = HashMap::new();
     let terrain = view.into_iter().flat_map(|v| &v.tiles).map(|tile| tile.terrain.as_str()).collect();
     let colors = std::fs::read(root.join("data/core/team-colors.cfg")).ok()
@@ -85,6 +89,8 @@ pub(crate) async fn show_board_help(data: &BoardData, view: Option<&Observation>
     }
     let terrain_id = super::terrain::populate(&mut book, root, &data.assets, &terrain, locale)?;
     let current = match selected {
+        Some(HelpTarget::SaveLoad) => book.topics.get_key_value("saveload")
+            .ok_or("Missing save-loading article in the game rules")?.0.clone(),
         Some(HelpTarget::Terrain(code)) => terrain_id.get(&code).ok_or("Missing known terrain")?.clone(),
         Some(HelpTarget::Unit(id)) => {
             let topic = format!("unit_{id}");
