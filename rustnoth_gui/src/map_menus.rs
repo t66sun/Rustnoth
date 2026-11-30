@@ -17,6 +17,7 @@ pub(super) enum Command {
     UnitList,
     Dialog(BattleDialog),
     Save,
+    SaveReplay,
     Quit,
     NextUnit,
     ShowEnemyMoves,
@@ -41,6 +42,7 @@ impl Command {
             Self::UnitList => ("unitlist", "Unit List"),
             Self::Objectives => ("objectives", "Objectives"),
             Self::Save => ("save", "Save Game"),
+            Self::SaveReplay => ("savereplay", "Save Replay"),
             Self::Quit => ("quit", "Quit to Menu"),
             Self::NextUnit => ("cycle", "Next Unit"),
             Self::ShowEnemyMoves => ("showenemymoves", "Show Enemy Moves"),
@@ -165,6 +167,7 @@ pub(super) fn available(objectives: bool, units: bool, can_cycle: bool, actions:
     commands.extend([
         Command::Dialog(BattleDialog::Load),
         Command::Save,
+        Command::SaveReplay,
         Command::Dialog(BattleDialog::Preferences),
         Command::Dialog(BattleDialog::Help),
         Command::Quit,
@@ -235,7 +238,7 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
         .iter()
         .copied()
         .filter(|c| match group {
-            Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::UnitList | Command::Save | Command::Quit),
+            Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::UnitList | Command::Save | Command::SaveReplay | Command::Quit),
             Group::Actions => matches!(c, Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::ShowEnemyMoves),
             Group::Context => matches!(c, Command::Undo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::RecruitAt(_) | Command::RecallAt(_)),
         })
@@ -540,9 +543,9 @@ mod tests {
         use BattleDialog::*;
         use Command::*;
         assert_eq!(items(Group::Menu, &available(true, true, true, &[])),
-            [Objectives, Dialog(Achievements), UnitList, Dialog(Load), Save, Dialog(Preferences), Dialog(Help), Quit]);
+            [Objectives, Dialog(Achievements), UnitList, Dialog(Load), Save, SaveReplay, Dialog(Preferences), Dialog(Help), Quit]);
         assert_eq!(items(Group::Menu, &available(false, false, false, &[])),
-            [Dialog(Achievements), Dialog(Load), Save, Dialog(Preferences), Dialog(Help), Quit]);
+            [Dialog(Achievements), Dialog(Load), Save, SaveReplay, Dialog(Preferences), Dialog(Help), Quit]);
     }
 
     #[test]

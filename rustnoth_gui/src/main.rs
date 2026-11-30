@@ -479,8 +479,9 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             _ => None,
         };
         let modal_input = walking || dialogue_open || top.handled || show_objectives || unit_list || battle_dialog.is_some();
+        let replay = top.command == Some(map_menus::Command::SaveReplay);
         let save = menu.is_none()
-            && (top.command == Some(map_menus::Command::Save) || !modal_input && save_dialog::save_pressed());
+            && (replay || top.command == Some(map_menus::Command::Save) || !modal_input && save_dialog::save_pressed());
         let unit_command = top.command.or_else(|| {
             if !modal_input && !save && menu.is_none() && map_menus::command_hotkey(KeyCode::T) {
                 terrain_command
@@ -921,10 +922,15 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             continue;
         }
         if save {
-            if let Some(name) = save_dialog::name(&data.wesnoth_root,&data.title).await {
-                message = Some(match saved_game::directory().and_then(|base| saved_game::save(
-                    &base,&name,&data,players,saved_map.as_deref(),session.history(),camera.checkpoint(),selection.unit(),
-                    browser.zip(opening_roster.as_ref()).map(|(b,r)| saved_game::CampaignSave::Checkpoint(b,r,session.tutorial_hint())))) {
+            let title = locale.game(if replay { "Save Replay" } else { "Save Game" });
+            let default_name = if replay { save_dialog::replay_name(&data.title, locale.game("replay")) } else { data.title.clone() };
+            if let Some(name) = save_dialog::name(&data.wesnoth_root, title, &default_name).await {
+                message = Some(match saved_game::directory().and_then(|base| if replay {
+                    saved_game::save_replay(&base, &name, &data, players, saved_map.as_deref(), session.history(), opening_roster.as_ref())
+                } else {
+                    saved_game::save(&base, &name, &data, players, saved_map.as_deref(), session.history(), camera.checkpoint(), selection.unit(),
+                        browser.zip(opening_roster.as_ref()).map(|(b,r)| saved_game::CampaignSave::Checkpoint(b,r,session.tutorial_hint())))
+                }) {
                     Ok(()) => format!("Saved {name}"),
                     Err(e) => format!("Save failed: {e}"),
                 });
@@ -989,9 +995,9 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         if session.dialogue().is_none() && !matches!(session.state(), engine_lite::fixed_match::MatchState::Playing(_))
             && std::mem::take(&mut save_victory_replay) && session.save_victory_replay()
             && let Some(roster) = opening_roster.as_ref() {
-            let result = saved_game::directory().and_then(|base| saved_game::save(
+            let result = saved_game::directory().and_then(|base| saved_game::save_replay(
                 &base, &format!("{} replay",data.title), &data, players, saved_map.as_deref(),
-                session.history(), None, None, Some(saved_game::CampaignSave::Replay(roster))));
+                session.history(), Some(roster)));
             if let Err(e) = result { replay_viewer::save_error(&data.wesnoth_root, &e).await; }
         }
         if !end_report_shown && !dialogue_open && session.dialogue().is_none() && session.show_end_report() {
