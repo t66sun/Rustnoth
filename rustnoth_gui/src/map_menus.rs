@@ -20,6 +20,8 @@ pub(super) enum Command {
     Recruit,
     RecruitAt(Hex),
     Describe(Hex),
+    SetLabel(Hex),
+    ClearLabels,
     Disband,
     Recall,
     Undo,
@@ -36,6 +38,8 @@ impl Command {
             Self::Recruit | Self::RecruitAt(_) => "Recruit",
             Self::Recall => "Recall",
             Self::Describe(_) => "Unit Description",
+            Self::SetLabel(_) => "Set Label",
+            Self::ClearLabels => "Clear Labels",
             Self::Disband => "Dismiss veteran",
             Self::Undo => "Undo",
         }
@@ -164,7 +168,7 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
         .filter(|c| match group {
             Group::Menu => matches!(c, Command::Objectives | Command::UnitList | Command::Save | Command::Quit),
             Group::Actions => matches!(c, Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::ShowEnemyMoves),
-            Group::Context => matches!(c, Command::Undo | Command::Describe(_) | Command::RecruitAt(_)),
+            Group::Context => matches!(c, Command::Undo | Command::Describe(_) | Command::RecruitAt(_) | Command::SetLabel(_) | Command::ClearLabels),
         })
         .collect()
 }
