@@ -60,6 +60,7 @@ pub struct UnitState<'rules> {
     pub unit_type: &'rules UnitType,
     pub(crate) facing: Option<Direction>,
     pub(crate) display_name: Option<String>,
+    pub(crate) unrenamable: bool,
     pub(crate) female: bool,
     pub(crate) portrait: Option<String>,
     pub hitpoints: i32,
@@ -113,6 +114,10 @@ impl<'rules> UnitModifications<'rules> {
 }
 
 impl UnitState<'_> {
+    pub(crate) fn renamable_by(&self, side: usize) -> bool {
+        self.side == side && !self.unrenamable
+    }
+
     pub(crate) fn object_movement_costs(&self) -> Option<&crate::movement_cost::MovementCosts> {
         self.traits.as_ref().map(|m| &m.movement_costs)
     }
@@ -216,6 +221,7 @@ impl<'rules> Battlefield<'rules> {
             side: unit.side,
             id: unit.id,
             display_name: None,
+            unrenamable: false,
             female: None,
             portrait: None,
             type_id: unit.type_id,
@@ -281,6 +287,7 @@ impl<'rules> Battlefield<'rules> {
             side,
             id,
             display_name,
+            unrenamable,
             portrait,
             female,
             type_id,
@@ -330,6 +337,7 @@ impl<'rules> Battlefield<'rules> {
             side,
             id,
             display_name,
+            unrenamable,
             facing,
             female: female.unwrap_or_else(|| unit_type.female_gender(None)),
             portrait,
@@ -458,6 +466,13 @@ impl<'rules> Battlefield<'rules> {
 
     pub fn unit_at(&self, position: Hex) -> Option<&UnitState<'rules>> {
         self.units.get(&position)
+    }
+
+    pub(crate) fn rename_unit(&mut self, side: usize, position: Hex, name: &str) -> bool {
+        let Some(unit) = self.units.get_mut(&position) else { return false };
+        if !unit.renamable_by(side) { return false; }
+        unit.display_name = Some(name.to_owned());
+        true
     }
 
     /// Authored reserve units for the requested side, in creation order.
@@ -675,6 +690,7 @@ impl<'rules> Battlefield<'rules> {
             id: None,
             display_name: None,
             female,
+            unrenamable: false,
             portrait: None,
             facing: None,
             unit_type,
@@ -1189,6 +1205,7 @@ mod tests {
             id: None,
             display_name: None,
             portrait: None,
+            unrenamable: false,
             type_id: "Guard".into(),
             female: None,
             variation: String::new(),

@@ -2,9 +2,9 @@
 use super::{Art, dialog, load_font, load_texture, locale};
 mod scrollbar;
 mod view;
-pub(crate) use view::window;
+pub(crate) use view::{clip, highlight, window};
 use crate::list_scroll::Scroll;
-use scrollbar::BarArt;
+pub(crate) use scrollbar::BarArt;
 pub(super) use view::Label;
 use view::{GOLD, Information, Layout, WHITE_TEXT};
 use macroquad::prelude::*;

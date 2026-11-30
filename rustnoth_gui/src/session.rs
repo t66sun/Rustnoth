@@ -79,6 +79,7 @@ pub struct Session<'rules> {
     computer_action: Option<Action>,
     observation: Option<Observation>,
     legal_actions: Vec<Action>,
+    empty_recall_sites: Option<std::collections::BTreeSet<Hex>>,
     action_hints: RefCell<ActionHints>,
 }
 
@@ -96,6 +97,7 @@ impl<'rules> Session<'rules> {
             attack_cursor: Default::default(), hovered_move: None, route: None,
             dialogue: Default::default(), game, players, history: Vec::new(), observation: None, legal_actions: Vec::new(), computer_action: None,
             action_hints: RefCell::default(),
+            empty_recall_sites: None,
         };
         session.refresh();
         session
@@ -108,6 +110,7 @@ impl<'rules> Session<'rules> {
         self.route = None;
         self.computer_action = None;
         self.legal_actions.clear();
+        self.empty_recall_sites = None;
         self.action_hints.get_mut().invalidate();
         match self.game.state() {
             MatchState::Playing(turn) => {
@@ -117,6 +120,7 @@ impl<'rules> Session<'rules> {
                     if self.game.tutorial_end_turn_denial().is_some() {
                         actions.retain(|action| *action != Action::EndTurn);
                     }
+                    self.empty_recall_sites = self.game.empty_recall_sites(&view);
                     self.observation = Some(view);
                     self.legal_actions = actions;
                 } else {
@@ -436,6 +440,10 @@ impl<'rules> Session<'rules> {
         self.observation.as_ref().map(|view| self.game.known_border(view.side)).unwrap_or_default()
     }
 
+    pub fn export_map(&self) -> Option<String> {
+        self.observation.as_ref().map(|view| self.game.export_map(view))
+    }
+
     pub fn map_item_images(&self) -> Vec<(Hex, &str)> {
         self.observation.as_ref().map(|view| self.game.map_item_images(view.side)).unwrap_or_default()
     }
@@ -480,6 +488,23 @@ impl<'rules> Session<'rules> {
         self.game.unit_report(self.observation.as_ref()?.side, position, pointer)
     }
 
+    fn rename_side(&self) -> Option<usize> {
+        let view = self.observation.as_ref()?;
+        (self.computer_action.is_none() && self.players.controller(&self.game, view.side) == SideController::Human)
+            .then_some(view.side)
+    }
+
+    pub fn renamable_name(&self, position: Hex) -> Option<&str> {
+        self.game.renamable_name(self.rename_side()?, position)
+    }
+
+    pub fn rename_unit(&mut self, position: Hex, name: &str) -> bool {
+        let Some(side) = self.rename_side() else { return false };
+        if !self.game.rename_unit(side, position, name) { return false; }
+        self.history.push(crate::save_replay::Event::Rename(position, name.to_owned()));
+        true
+    }
+
     pub fn can_finish_attack(&self, preview: &engine_lite::fixed_match::attack_preview::AttackPreview) -> bool {
         self.legal_actions.contains(&Action::Attack(preview.choice)) && preview.matches_current(&self.game)
     }
@@ -505,6 +530,10 @@ impl<'rules> Session<'rules> {
     pub fn recall_info(&self, id: &str) -> Option<RecallInfo<'_>> {
         if self.computer_action.is_some() { return None; }
         self.game.recall_info(id)
+    }
+
+    pub fn empty_recall_sites(&self) -> Option<&std::collections::BTreeSet<Hex>> {
+        self.empty_recall_sites.as_ref()
     }
 
     pub fn apply(&mut self, action: Action) -> Result<MatchState, MatchError> {

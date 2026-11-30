@@ -377,6 +377,8 @@ impl BoardArt {
                 });
         }
     }
+
+    pub fn clear_unit_report(&mut self) { self.frame.clear_unit_report(); }
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -649,6 +651,10 @@ impl BoardArt {
 
     pub(super) fn label_side_color(&self, side: usize) -> Color {
         side_color(self.team_colors.as_ref(), side)
+    }
+
+    pub(super) fn label_category_color(&self, side: usize) -> [u8; 3] {
+        self.team_colors.as_ref().and_then(|colors| colors.primary_color(side)).unwrap_or([215; 3])
     }
 
     pub(crate) fn draw_map_label(&self, layout: &BoardLayout, hex: Hex, label: &str, highlight: bool, visible_in_fog: bool) {
