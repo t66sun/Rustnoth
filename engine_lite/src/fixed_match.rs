@@ -165,6 +165,7 @@ pub struct FixedMatch<'data> {
     firing_enemies_defeated: bool,
     village_owners: BTreeMap<Hex, usize>,
     vision: Vec<VisibilityMask>,
+    deferred_sight: BTreeSet<Hex>,
     presentation: Vec<(Vec<usize>, dialogue::Presentation)>,
     tutorial_print: Option<crate::wml::Node>,
     tutorial_undo_print: Option<crate::wml::Value>,
@@ -214,6 +215,7 @@ impl<'data> FixedMatch<'data> {
             replay_save: true,
             current_round: scenario.start_round,
             kill_stack: Vec::new(),
+            deferred_sight: BTreeSet::new(),
             firing_enemies_defeated: false,
             vision: scenario.sides.iter().map(|side| VisibilityMask::from_side(map, side)).collect(),
             state: MatchState::Playing(Turn {
@@ -677,6 +679,8 @@ impl<'data> FixedMatch<'data> {
         {
             return Err(MatchError::ActionUnavailable);
         }
+        let rng_before = self.rng.seed_and_calls();
+        let handlers_before = self.scenario.events.handlers_run;
         match action {
             Action::Move { from, to } => self.walk(turn.side, from, to, movement_trace)?,
             Action::Attack(choice) => {
@@ -693,6 +697,7 @@ impl<'data> FixedMatch<'data> {
                     }
                 }
                 let defender_side = board.unit_at(choice.to).ok_or(AttackError::MissingDefender)?.side;
+                self.commit_deferred_sight(turn.side);
                 if self.apply_scenario_attack(turn, attack, display)? {
                     let board = &mut self.scenario.board;
                     board.advance_after_combat(choice.from, attacker, supports_unit);
@@ -700,6 +705,7 @@ impl<'data> FixedMatch<'data> {
                 }
                 self.refog(defender_side);
                 self.reveal_travelled_hexes(choice.from, [choice.from]);
+                self.commit_deferred_sight(turn.side);
                 self.check_victory()?;
             }
             Action::Recruit { unit_type, to } => {
@@ -716,6 +722,7 @@ impl<'data> FixedMatch<'data> {
                 self.scenario.board.disband(turn.side, &unit_id).ok_or(MatchError::InvalidDisband)?;
             }
             Action::EndTurn => {
+                self.commit_deferred_sight(turn.side);
                 let surviving_sides: BTreeSet<_> = self.surviving_sides().collect();
                 self.village_owners.retain(|_, side| surviving_sides.contains(side));
                 self.with_events(|events, state| events.end_side_turn(turn, state))?;
@@ -758,6 +765,13 @@ impl<'data> FixedMatch<'data> {
                     self.state = MatchState::Draw;
                 }
             }
+        }
+        // Native finishes a non-undoable command by committing the pending routes,
+        // including a recruit with random traits or a matching WML movement event.
+        if !self.deferred_sight.is_empty()
+            && (self.rng.seed_and_calls() != rng_before || self.scenario.events.handlers_run != handlers_before)
+        {
+            self.commit_deferred_sight(turn.side);
         }
         Ok(self.state())
     }

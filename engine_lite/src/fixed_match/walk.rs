@@ -33,7 +33,9 @@ impl FixedMatch<'_> {
         let moving_side = &sides[side - 1];
         let mover = board.unit_at(from).expect("validated route origin");
         let mover_serial = mover.serial;
-        let mut view = (moving_side.fog || moving_side.shroud).then(|| self.effective_vision(side));
+        let uses_vision = moving_side.fog || moving_side.shroud;
+        let delayed = uses_vision && !moving_side.auto_shroud;
+        let mut view = (uses_vision && !delayed).then(|| self.effective_vision(side));
         let mut sighted = false;
 
         // Native movement checks the plotted path for hidden units before moving the scout.
@@ -85,6 +87,16 @@ impl FixedMatch<'_> {
         }
 
         let travelled = &route[..=landed_index];
+        if delayed {
+            for &(hex, _) in travelled {
+                let sight = self.unit_sight(from, hex, mover);
+                self.deferred_sight.extend(sight);
+            }
+            // A blocked or ambushed move commits the route and uncovers the blocker.
+            if !discovered.is_empty() {
+                self.vision[side - 1].add_sight(std::mem::take(&mut self.deferred_sight));
+            }
+        }
         let visible_edges = if let Some(Trace::Observer(viewer, _)) = &trace {
             let vision = self.effective_vision(*viewer);
             let visible = |hex| {

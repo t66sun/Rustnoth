@@ -20,6 +20,8 @@ pub(super) enum Command {
     Quit,
     NextUnit,
     ShowEnemyMoves,
+    DelayShroud(bool),
+    UpdateShroud,
     Recruit,
     RecruitAt(Hex),
     RecallAt(Hex),
@@ -44,6 +46,8 @@ impl Command {
             Self::Quit => ("quit", "Quit to Menu"),
             Self::NextUnit => ("cycle", "Next Unit"),
             Self::ShowEnemyMoves => ("showenemymoves", "Show Enemy Moves"),
+            Self::DelayShroud(_) => ("delayshroud", "Delay Shroud Updates"),
+            Self::UpdateShroud => ("updateshroud", "Update Shroud Now"),
             Self::Recruit | Self::RecruitAt(_) => ("recruit", "Recruit"),
             Self::Recall | Self::RecallAt(_) => ("recall", "Recall"),
             Self::Describe(_) => ("describeunit", "Unit Type Description"),
@@ -218,7 +222,9 @@ pub(super) fn order_shortcut(commands: &[Command], pressed: impl Fn(KeyCode) -> 
     let alt = down(LeftAlt) || down(RightAlt);
     let shift = down(LeftShift) || down(RightShift);
     let recruit_mod = if cfg!(target_os = "macos") { cmd && !ctrl } else { ctrl && !cmd };
-    let order = if !shift && !alt && !ctrl && !cmd && pressed(N) {
+    let order = if shift && !alt && !ctrl && !cmd && pressed(S) {
+        Command::UpdateShroud
+    } else if !shift && !alt && !ctrl && !cmd && pressed(N) {
         Command::NextUnit
     } else if !shift && !alt && recruit_mod && pressed(R) {
         Command::Recruit
@@ -236,7 +242,7 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
         .copied()
         .filter(|c| match group {
             Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::UnitList | Command::Save | Command::Quit),
-            Group::Actions => matches!(c, Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::ShowEnemyMoves),
+            Group::Actions => matches!(c, Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::ShowEnemyMoves | Command::DelayShroud(_) | Command::UpdateShroud),
             Group::Context => matches!(c, Command::Undo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::RecruitAt(_) | Command::RecallAt(_)),
         })
         .collect();
@@ -245,9 +251,11 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
             Command::RecruitAt(_) => 0, Command::RecallAt(_) => 1, Command::Undo => 2, _ => 3,
         });
         entries.extend(Command::ZOOM);
+        entries.extend(commands.iter().copied().filter(|c| matches!(c, Command::DelayShroud(_) | Command::UpdateShroud)));
     } else if group == Group::Actions {
         entries.sort_by_key(|c| match c {
-            Command::Undo => 0, Command::NextUnit => 1, Command::Recruit => 2, Command::Recall => 3, _ => 4,
+            Command::Undo => 0, Command::NextUnit => 1, Command::Recruit => 2, Command::Recall => 3,
+            Command::DelayShroud(_) => 5, Command::UpdateShroud => 6, _ => 4,
         });
     }
     entries
@@ -423,6 +431,23 @@ mod tests {
         assert_eq!(items(Group::Context, &commands), [entry, Command::Describe(land), Command::ZoomIn, Command::ZoomOut, Command::ZoomDefault]);
         assert!(!items(Group::Menu, &commands).contains(&entry));
         assert!(!items(Group::Actions, &commands).contains(&entry));
+    }
+
+    #[test]
+    fn delayed_shroud_uses_both_native_menu_positions_and_shift_s() {
+        let delay = Command::DelayShroud(true);
+        let commands = [Command::UpdateShroud, delay, Command::ShowEnemyMoves];
+        assert_eq!(items(Group::Actions, &commands), [Command::ShowEnemyMoves, delay, Command::UpdateShroud]);
+        let mut context = Command::ZOOM.to_vec();
+        context.extend([delay, Command::UpdateShroud]);
+        assert_eq!(items(Group::Context, &[delay, Command::UpdateShroud]), context);
+        assert!(items(Group::Menu, &commands).is_empty());
+        let shortcut = |commands: &[Command], mods: &[KeyCode]| {
+            order_shortcut(commands, |k| k == KeyCode::S, |k| mods.contains(&k))
+        };
+        assert_eq!(shortcut(&commands, &[KeyCode::LeftShift]), Some(Command::UpdateShroud));
+        assert_eq!(shortcut(&commands, &[KeyCode::RightShift, KeyCode::LeftControl]), None);
+        assert_eq!(shortcut(&[Command::DelayShroud(false)], &[KeyCode::LeftShift]), None);
     }
 
     #[test]

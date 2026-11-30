@@ -81,6 +81,7 @@ pub struct SideConfig {
     pub(crate) defeat_condition: DefeatCondition,
     pub fog: bool,
     pub shroud: bool,
+    pub auto_shroud: bool,
     pub(crate) fog_data: String,
     pub(crate) fog_override: Option<(String, String)>,
     pub(crate) shroud_data: String,
@@ -139,6 +140,7 @@ fn read_side(side: usize, cfg: &Node) -> SideConfig {
             .unwrap_or(DefeatCondition::NoLeaderLeft),
         fog: bool_attribute(cfg, "fog", false),
         shroud: bool_attribute(cfg, "shroud", false),
+        auto_shroud: bool_attribute(cfg, "auto_shroud", true),
         fog_data: cfg.attribute("fog_data").unwrap_or_default().to_owned(),
         fog_override: cfg.children.iter().find(|(tag, _)| tag == "fog_override")
             .map(|(_, locations)| (
