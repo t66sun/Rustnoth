@@ -38,6 +38,7 @@ mod saved_game;
 mod replay_viewer;
 mod save_dialog;
 mod unit_list;
+mod status_table;
 mod scenario_report;
 mod screenshot;
 mod title_screen;
@@ -1003,6 +1004,15 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                     Ok(()) => format!("Saved {name}"),
                     Err(e) => format!("Save failed: {e}"),
                 });
+            }
+            next_frame().await;
+            continue;
+        }
+        if top.command == Some(map_menus::Command::StatusTable) && let Some(view) = session.observation() {
+            match status_table::show(&data, &session, view, players, &locale, &art).await {
+                Ok(Some(at)) => camera.center_world([at.x as f32 * 0.75 + 0.5, at.y as f32 + at.x.rem_euclid(2) as f32 * 0.5 + 0.5]),
+                Ok(None) => {}
+                Err(error) => message = Some(error.to_string()),
             }
             next_frame().await;
             continue;
