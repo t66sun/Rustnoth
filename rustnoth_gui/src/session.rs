@@ -409,6 +409,25 @@ impl<'rules> Session<'rules> {
         true
     }
 
+    pub fn shroud_updates_delayed(&self) -> Option<bool> {
+        if self.has_computer_action() || self.dialogue().is_some() { return None; }
+        self.game.shroud_updates_delayed()
+    }
+
+    pub fn toggle_shroud_updates(&mut self) -> bool {
+        if self.shroud_updates_delayed().is_none() || !self.game.toggle_shroud_updates() { return false; }
+        self.history.push(crate::save_replay::Event::ToggleShroudUpdates);
+        self.refresh();
+        true
+    }
+
+    pub fn update_shroud_now(&mut self) -> bool {
+        if self.shroud_updates_delayed() != Some(true) || !self.game.update_shroud_now() { return false; }
+        self.history.push(crate::save_replay::Event::UpdateShroudNow);
+        self.refresh();
+        true
+    }
+
     pub fn known_border(&self) -> engine_lite::map::KnownBorder<'_> {
         self.observation.as_ref().map(|view| self.game.known_border(view.side)).unwrap_or_default()
     }
@@ -545,6 +564,93 @@ fn computer_choice(view: &Observation, actions: &[Action]) -> Action {
 mod tests {
     use super::*;
     use engine_lite::{board::AttackChoice, hex::Hex, scenario_bundle::Bundle};
+
+    #[test]
+    fn delayed_shroud_withholds_scouted_enemies_and_replays_the_players_updates() {
+        use crate::save_replay::Event;
+        let source = r#"
+[terrain_type]
+id=flat
+string=Gg
+[/terrain_type]
+[units]
+[unit_type]
+id=Scout
+movement=6
+vision=0
+hitpoints=25
+[movement_costs]
+flat=1
+[/movement_costs]
+[attack]
+range=melee
+damage=2
+number=1
+[/attack]
+[/unit_type]
+[/units]
+[scenario]
+map_data="Xv,Xv,Xv,Xv,Xv,Xv,Xv
+Xv,1 Gg,Gg,Gg,Gg,2 Gg,Xv
+Xv,Xv,Xv,Xv,Xv,Xv,Xv"
+[side]
+type=Scout
+fog=yes
+[/side]
+[side]
+type=Scout
+[/side]
+[/scenario]"#;
+        let bundle = Bundle::parse(source.as_bytes()).unwrap();
+        let start = || Session::new(bundle.start(2, |_| unreachable!()).unwrap());
+        let mut game = start();
+        let at = |x| Hex { x, y: 0 };
+        assert_eq!(game.shroud_updates_delayed(), Some(false));
+        assert!(!game.update_shroud_now());
+        assert!(game.toggle_shroud_updates());
+        game.apply(Action::Move { from: at(0), to: at(3) }).unwrap();
+        let enemy = |session: &Session<'_>| session.observation().unwrap().units.iter().any(|u| u.side == 2);
+        assert!(!enemy(&game));
+        assert!(!game.legal_actions().iter().any(|a| matches!(a, Action::Attack(_))));
+
+        let mut resumed = start();
+        for event in game.history() { Event::decode(&event.encode()).unwrap().apply(&mut resumed).unwrap(); }
+        assert_eq!(resumed.shroud_updates_delayed(), Some(true));
+        assert!(!enemy(&resumed));
+        assert!(game.update_shroud_now());
+        Event::decode(&game.history().last().unwrap().encode()).unwrap().apply(&mut resumed).unwrap();
+        assert_eq!(game.observation(), resumed.observation());
+        assert!(enemy(&resumed));
+        assert!(resumed.legal_actions().iter().any(|a| matches!(a, Action::Attack(_))));
+        assert_eq!(resumed.shroud_updates_delayed(), Some(true));
+        resumed.apply(Action::EndTurn).unwrap();
+        assert_eq!(resumed.shroud_updates_delayed(), None);
+        assert!(!resumed.toggle_shroud_updates());
+        resumed.apply(Action::EndTurn).unwrap();
+        assert_eq!(resumed.shroud_updates_delayed(), Some(true));
+
+        let mut toggled = start();
+        assert!(toggled.toggle_shroud_updates());
+        toggled.apply(Action::Move { from: at(0), to: at(3) }).unwrap();
+        assert!(toggled.toggle_shroud_updates());
+        assert!(enemy(&toggled));
+        assert_eq!(toggled.shroud_updates_delayed(), Some(false));
+
+        let black = Bundle::parse(source.replace("fog=yes", "shroud=yes\nauto_shroud=no").as_bytes()).unwrap();
+        let mut exploring = Session::new(black.start(2, |_| unreachable!()).unwrap());
+        assert_eq!(exploring.shroud_updates_delayed(), Some(true));
+        exploring.apply(Action::Move { from: at(0), to: at(1) }).unwrap();
+        let known = |s: &Session<'_>| s.observation().unwrap().tiles.iter().any(|t| t.position == at(2));
+        assert!(!known(&exploring));
+        assert!(exploring.update_shroud_now());
+        assert!(known(&exploring));
+        // Returning home before ending the turn still explores the travelled trail.
+        exploring.apply(Action::Move { from: at(1), to: at(2) }).unwrap();
+        exploring.apply(Action::Move { from: at(2), to: at(0) }).unwrap();
+        exploring.apply(Action::EndTurn).unwrap();
+        exploring.apply(Action::EndTurn).unwrap();
+        assert!(exploring.observation().unwrap().tiles.iter().any(|t| t.position == at(3)));
+    }
 
     #[test]
     fn linger_uses_the_last_round_color_after_messages_and_the_report_close() {

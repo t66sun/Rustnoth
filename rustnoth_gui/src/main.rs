@@ -479,6 +479,10 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 commands.push(map_menus::Command::Describe(at));
             }
         }
+        if let Some(delayed) = session.shroud_updates_delayed() {
+            commands.push(map_menus::Command::DelayShroud(delayed));
+            if delayed { commands.push(map_menus::Command::UpdateShroud); }
+        }
         let can_open_context = session.observation().is_some() && hovered.is_some() && selection.unit().is_none() && menu.is_none()
             && session.enemy_reach().is_none();
         let auto_objectives = !walking && session.has_objective_notice();
@@ -560,6 +564,13 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             if !input_blocked && menu.is_none() { map_menus::zoom_hotkey() } else { None }
         });
         match board_command {
+            Some(command @ (map_menus::Command::DelayShroud(_) | map_menus::Command::UpdateShroud)) => {
+                match command {
+                    map_menus::Command::UpdateShroud => { session.update_shroud_now(); }
+                    _ => { session.toggle_shroud_updates(); }
+                }
+                if let Some(view) = session.observation() { art.load(view, &data.assets, &session); }
+            }
             Some(map_menus::Command::ZoomIn) => camera.step_zoom(true),
             Some(map_menus::Command::ZoomOut) => camera.step_zoom(false),
             Some(map_menus::Command::ZoomDefault) => camera.toggle_default_zoom(),

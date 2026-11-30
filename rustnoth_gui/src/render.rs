@@ -441,6 +441,19 @@ fn get_texture(cache: &mut HashMap<PathBuf, Option<Texture2D>>, path: PathBuf) -
         .clone()
 }
 
+fn greyscale(pixel: &[u8]) -> u8 {
+    ((77 * u32::from(pixel[0]) + 150 * u32::from(pixel[1]) + 29 * u32::from(pixel[2])) / 256) as u8
+}
+
+pub(super) fn load_greyscale(path: &Path) -> Option<Texture2D> {
+    let mut image = crate::artwork::image(&fs::read(path).ok()?).ok()?;
+    for pixel in image.bytes.chunks_exact_mut(4) {
+        let shade = greyscale(pixel);
+        pixel[..3].fill(shade);
+    }
+    Some(Texture2D::from_image(&image))
+}
+
 pub(super) fn load_texture(path: &Path, palette: Option<(&TeamColors, usize)>) -> Option<Texture2D> {
     load_recolored(path, palette)
 }
