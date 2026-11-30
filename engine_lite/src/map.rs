@@ -138,6 +138,29 @@ impl ScenarioMap {
             (side > 0 && side.to_string() == *id).then_some((side, hex))
         })
     }
+
+    pub(crate) fn write_known<'a>(&self, terrain: impl Fn(Hex) -> Option<&'a str>) -> String {
+        let mut locations = std::collections::BTreeMap::<Hex, Vec<&str>>::new();
+        for (name, &at) in &self.special_locations {
+            locations.entry(at).or_default().push(name);
+        }
+        for names in locations.values_mut() { names.sort_unstable(); }
+        let mut output = String::new();
+        for y in -1..=self.height() {
+            for x in -1..=self.width() {
+                if x != -1 { output.push_str(", "); }
+                let at = Hex { x, y };
+                if let Some(code) = terrain(at) {
+                    if let Some(names) = locations.get(&at) {
+                        for name in names { output.push_str(name); output.push(' '); }
+                    }
+                    output.push_str(code);
+                } else { output.push_str("_s"); }
+            }
+            output.push('\n');
+        }
+        output
+    }
 }
 
 fn map_body(text: &str) -> &str {

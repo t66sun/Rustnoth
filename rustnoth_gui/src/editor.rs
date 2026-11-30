@@ -1,10 +1,11 @@
 //! Standalone terrain editor. Only the map opened by the editor is visible here.
-mod files;
+pub(crate) mod files;
 mod new_map_dialog;
 mod documents;
 mod menubar;
 mod locations;
 mod hex_labels;
+pub(crate) use hex_labels::Labels as HexLabels;
 mod clipboard;
 mod fill;
 mod help_label;
