@@ -38,6 +38,14 @@ pub(super) enum CampaignSave<'a> {
     Checkpoint(&'a Browser, &'a Node, &'a str),
 }
 
+pub(super) fn save_replay(base: &Path, name: &str, data: &BoardData, players: Players,
+    map: Option<&str>, history: &[Event], roster: Option<&Node>) -> io::Result<()> {
+    // The replay reader starts from this roster even when the scenario has no veterans.
+    let empty = Node::default();
+    save(base, name, data, players, map, history, None, None,
+        Some(CampaignSave::Replay(roster.unwrap_or(&empty))))
+}
+
 pub(super) struct Slot {
     pub directory: PathBuf,
     pub label: String,
@@ -274,6 +282,22 @@ mod tests {
     use super::*;
     use engine_lite::{board::AttackChoice, fixed_match::Action};
     use rustnoth_gui::session::Session;
+
+    #[test]
+    fn saving_an_unfinished_skirmish_as_replay_reopens_at_its_first_command() {
+        let temp = std::env::temp_dir().join(format!("rustnoth-manual-replay-{}", std::process::id()));
+        fs::create_dir_all(temp.join("data/core/images")).unwrap();
+        let board = BoardData::from_source(b"[scenario]\nid=skirmish\n[/scenario]",
+            b"[units]\n[/units]", temp.clone(), temp.clone(), 27).unwrap();
+        let history = [Event::Player(Action::EndTurn, None, None)];
+        save_replay(&temp, "Round one", &board, Players::HotSeat, None, &history, None).unwrap();
+        let (loaded, players) = load(&slots(&temp).unwrap()[0], &temp).unwrap();
+        let opening = loaded.restore.unwrap();
+        assert!(opening.is_replay());
+        assert_eq!(players, Players::HotSeat);
+        assert!(matches!(&opening.events[..], [Event::Player(Action::EndTurn, None, None)]));
+        fs::remove_dir_all(temp).unwrap();
+    }
 
     #[test]
     fn version_four_keeps_its_recruit_stream_and_authored_objects_on_resave() {
