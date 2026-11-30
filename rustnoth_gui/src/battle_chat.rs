@@ -232,10 +232,11 @@ impl Log {
             }
             close_label.draw((close.center() - close_label.size / 2.).floor(), 0., close.h, font);
             set_default_camera();
-            if is_key_pressed(KeyCode::Escape) || click && close.contains(point) {
+            let dismiss = is_key_pressed(KeyCode::Escape) || click && close.contains(point);
+            next_frame().await;
+            if dismiss {
                 return Ok(());
             }
-            next_frame().await;
         }
     }
 }
