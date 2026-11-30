@@ -22,6 +22,8 @@ pub(super) enum Command {
     Quit,
     QuitDesktop,
     NextUnit,
+    Speak,
+    ChatLog,
     ShowEnemyMoves,
     BestEnemyMoves,
     DelayShroud(bool),
@@ -55,6 +57,8 @@ impl Command {
             Self::Quit => ("quit", "Quit to Menu"),
             Self::QuitDesktop => ("quit-to-desktop", "Quit to Desktop"),
             Self::NextUnit => ("cycle", "Next Unit"),
+            Self::Speak => ("speak", "Speak"),
+            Self::ChatLog => ("chatlog", "Chat Log"),
             Self::ShowEnemyMoves => ("showenemymoves", "Show Enemy Moves"),
             Self::BestEnemyMoves => ("bestenemymoves", "Best Possible Enemy Moves"),
             Self::DelayShroud(_) => ("delayshroud", "Delay Shroud Updates"),
@@ -185,6 +189,7 @@ pub(super) fn available(objectives: bool, units: bool, can_cycle: bool, actions:
         Command::Dialog(BattleDialog::Load),
         Command::Save,
         Command::SaveReplay,
+        Command::ChatLog,
         Command::Dialog(BattleDialog::Preferences),
         Command::Dialog(BattleDialog::Help),
         Command::Quit,
@@ -193,6 +198,7 @@ pub(super) fn available(objectives: bool, units: bool, can_cycle: bool, actions:
     if can_cycle {
         commands.push(Command::NextUnit)
     }
+    commands.push(Command::Speak);
     for c in [Command::Recruit, Command::Recall] {
         if destination(c, actions, None).is_some() {
             commands.push(c)
@@ -239,7 +245,11 @@ pub(super) fn order_shortcut(commands: &[Command], pressed: impl Fn(KeyCode) -> 
     let alt = down(LeftAlt) || down(RightAlt);
     let shift = down(LeftShift) || down(RightShift);
     let command_mod = if cfg!(target_os = "macos") { cmd && !ctrl } else { ctrl && !cmd };
-    let order = if shift && !alt && !ctrl && !cmd && pressed(S) {
+    let order = if pressed(M) && !shift && (!ctrl && !cmd || command_mod && !alt) {
+        Command::Speak
+    } else if !shift && alt && !ctrl && !cmd && pressed(C) {
+        Command::ChatLog
+    } else if shift && !alt && !ctrl && !cmd && pressed(S) {
         Command::UpdateShroud
     } else if !shift && !alt && !ctrl && !cmd && pressed(N) {
         Command::NextUnit
@@ -262,8 +272,8 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
         .iter()
         .copied()
         .filter(|c| match group {
-            Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::StatusTable | Command::UnitList | Command::Save | Command::SaveReplay | Command::Quit | Command::QuitDesktop),
-            Group::Actions => matches!(c, Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::ShowEnemyMoves | Command::BestEnemyMoves | Command::DelayShroud(_) | Command::UpdateShroud),
+            Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::StatusTable | Command::UnitList | Command::Save | Command::SaveReplay | Command::ChatLog | Command::Quit | Command::QuitDesktop),
+            Group::Actions => matches!(c, Command::NextUnit | Command::Speak | Command::Recruit | Command::Recall | Command::Undo | Command::ShowEnemyMoves | Command::BestEnemyMoves | Command::DelayShroud(_) | Command::UpdateShroud),
             Group::Context => matches!(c, Command::Undo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::Rename(_) | Command::RecruitAt(_) | Command::RecallAt(_) | Command::SetLabel(_) | Command::ClearLabels),
         })
         .collect();
@@ -277,8 +287,8 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
         entries.extend(commands.iter().copied().filter(|c| matches!(c, Command::DelayShroud(_) | Command::UpdateShroud)));
     } else if group == Group::Actions {
         entries.sort_by_key(|c| match c {
-            Command::Undo => 0, Command::NextUnit => 1, Command::Recruit => 2, Command::Recall => 3,
-            Command::DelayShroud(_) => 5, Command::UpdateShroud => 6, _ => 4,
+            Command::Undo => 0, Command::NextUnit => 1, Command::Speak => 2, Command::Recruit => 3, Command::Recall => 4,
+            Command::DelayShroud(_) => 6, Command::UpdateShroud => 7, _ => 5,
         });
     }
     entries
@@ -606,9 +616,9 @@ mod tests {
         use BattleDialog::*;
         use Command::*;
         assert_eq!(items(Group::Menu, &available(true, true, true, &[])),
-            [Objectives, Dialog(Achievements), StatusTable, UnitList, Dialog(Load), Save, SaveReplay, Dialog(Preferences), Dialog(Help), Quit, QuitDesktop]);
+            [Objectives, Dialog(Achievements), StatusTable, UnitList, Dialog(Load), Save, SaveReplay, ChatLog, Dialog(Preferences), Dialog(Help), Quit, QuitDesktop]);
         assert_eq!(items(Group::Menu, &available(false, false, false, &[])),
-            [Dialog(Achievements), StatusTable, Dialog(Load), Save, SaveReplay, Dialog(Preferences), Dialog(Help), Quit, QuitDesktop]);
+            [Dialog(Achievements), StatusTable, Dialog(Load), Save, SaveReplay, ChatLog, Dialog(Preferences), Dialog(Help), Quit, QuitDesktop]);
         assert_eq!(order_shortcut(&[StatusTable], |key| key == KeyCode::S, |key| key == KeyCode::LeftAlt), Some(StatusTable));
     }
 
@@ -619,11 +629,11 @@ mod tests {
             to: target,
             unit_type: "Mage".into(),
         }];
-        assert!(items(Group::Actions, &available(false, false, false, &[])).is_empty());
+        assert_eq!(items(Group::Actions, &available(false, false, false, &[])), [Command::Speak]);
         assert_eq!(destination(Command::Recruit, &actions, None), Some(target));
         assert_eq!(
             items(Group::Actions, &available(true, false, false, &actions)),
-            [Command::Recruit]
+            [Command::Speak, Command::Recruit]
         );
         assert_eq!(geometry(1024.0, 768.0).0[1].x, 100.0);
         assert_eq!(geometry(800.0, 600.0).0[1].x, 55.0);
