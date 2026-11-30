@@ -17,6 +17,7 @@ use camera::BoardCamera;
 
 mod camera;
 mod battle_chat;
+mod battle_console;
 mod campaign_browser;
 mod list_scroll;
 mod desktop;
@@ -337,6 +338,12 @@ enum BoardExit {
     Quit(ScreenExit),
 }
 
+fn quit_to_title(root: PathBuf, seed: u32) -> BoardExit {
+    BoardExit::Quit(ScreenExit::Title(title_screen::TitleScreen {
+        root, seed, games: title_screen::Games::Installed,
+    }))
+}
+
 async fn show_board(mut data: BoardData, mut players: Players,
     mut initial_route: Option<(&campaign_browser::Browser, engine_lite::fixed_match::carryover::CampaignCarryover)>,
 ) -> Result<ScreenExit, Box<dyn Error>> {
@@ -572,6 +579,8 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         let keyboard_order = !walking && !dialogue_open && !auto_objectives && !top.handled && menu.is_none();
         if keyboard_order && let Some(command) = map_menus::order_shortcut(&commands, is_key_pressed, is_key_down) {
             top = map_menus::Response { handled: true, command: Some(command) };
+        } else if keyboard_order && battle_console::shortcut(is_key_pressed, is_key_down, std::iter::from_fn(get_char_pressed)) {
+            top = map_menus::Response { handled: true, command: Some(map_menus::Command::EnterCommand) };
         }
         let show_objectives = auto_objectives || session.observation().is_some() && !walking && !dialogue_open
             && (top.command == Some(map_menus::Command::Objectives) || !top.handled && render::objectives::hotkey());
@@ -1010,7 +1019,10 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             }
         }
         let draw_controls = |art: &mut render::BoardArt, layout: Option<&BoardLayout>, view: Option<&engine_lite::observation::Observation>, prompt: &str, turn: Option<&str>, enabled: bool| {
-            if let (Some(layout), Some(view)) = (layout, view) { data.labels.draw(art, view, layout); }
+            if let (Some(layout), Some(view)) = (layout, view) {
+                battle_console::draw_hex_reports(art, layout, view);
+                data.labels.draw(art, view, layout);
+            }
             if let Some(lesson) = &data.lesson { lesson.draw_labels(art, layout); }
             art.draw_planning_notice();
             if !prompt.is_empty() {
@@ -1081,13 +1093,10 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         );
         if let Some(destination) = quit {
             if title_screen::confirm_quit(&data.wesnoth_root, &locale).await? {
-                let exit = match destination {
-                    quit::Destination::Title => ScreenExit::Title(title_screen::TitleScreen {
-                        root: data.wesnoth_root, seed: data.seed, games: title_screen::Games::Installed,
-                    }),
-                    quit::Destination::Desktop => ScreenExit::Desktop,
-                };
-                return Ok(BoardExit::Quit(exit));
+                return Ok(match destination {
+                    quit::Destination::Title => quit_to_title(data.wesnoth_root, data.seed),
+                    quit::Destination::Desktop => BoardExit::Quit(ScreenExit::Desktop),
+                });
             }
             next_frame().await;
             continue;
@@ -1172,16 +1181,49 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             next_frame().await;
             continue;
         }
-        if save {
+        let mut console_save = None;
+        if top.command == Some(map_menus::Command::EnterCommand) {
+            use battle_console::Reply;
+            let prompt = locale.game("prompt^Command:").trim_start_matches("prompt^");
+            let Some(line) = battle_chat::read_line(&data.wesnoth_root, &locale, art.font.as_ref(), prompt).await else {
+                continue;
+            };
+            match battle_console::dispatch(&line, &locale) {
+                Reply::Text(text) => {
+                    recent_chat = Some((get_time()+8., battle_chat::label(&data.wesnoth_root, &locale, art.font.as_ref(),
+                        &text, 16, [255;3], render::board_viewport().width-12.)));
+                }
+                Reply::Clear => recent_chat = None,
+                reply @ (Reply::Coordinates | Reply::TerrainCodes) => {
+                    let labels = art.hex_reports.get_or_insert_with(|| editor::HexLabels::battle(&data.wesnoth_root));
+                    if reply == Reply::Coordinates { labels.coordinates = !labels.coordinates; }
+                    else { labels.terrain = !labels.terrain; }
+                }
+                Reply::Quit => return Ok(quit_to_title(data.wesnoth_root, data.seed)),
+                Reply::Save { name, quit } => console_save = Some((name, quit)),
+            }
+            if console_save.is_none() { continue; }
+        }
+        if save || console_save.is_some() {
             let title = locale.game(if replay { "Save Replay" } else { "Save Game" });
             let default_name = if replay { save_dialog::replay_name(&data.title, locale.game("replay")) } else { data.title.clone() };
-            if let Some(name) = save_dialog::name(&data.wesnoth_root, title, &default_name).await {
+            let quit_after_save = console_save.as_ref().is_some_and(|(_, quit)| *quit);
+            let name = match console_save {
+                Some((name, _)) if name.is_empty() => Some(match session.state() {
+                    engine_lite::fixed_match::MatchState::Playing(turn) => format!("{} {} {}", data.title, locale.game("Turn"), turn.round),
+                    _ => default_name,
+                }),
+                Some((name, _)) => Some(name),
+                None => save_dialog::name(&data.wesnoth_root, title, &default_name).await,
+            };
+            if let Some(name) = name {
                 message = Some(match saved_game::directory().and_then(|base| if replay {
                     saved_game::save_replay(&base, &name, &data, players, saved_map.as_deref(), session.history(), opening_roster.as_ref())
                 } else {
                     saved_game::save_with_redo(&base, &name, &data, players, saved_map.as_deref(), session.history(), session.redo_moves(), camera.checkpoint(), selection.unit(),
                         browser.zip(opening_roster.as_ref()).map(|(b,r)| saved_game::CampaignSave::Checkpoint(b,r,session.tutorial_hint())))
                 }) {
+                    Ok(()) if quit_after_save => return Ok(quit_to_title(data.wesnoth_root, data.seed)),
                     Ok(()) => format!("Saved {name}"),
                     Err(e) => format!("Save failed: {e}"),
                 });

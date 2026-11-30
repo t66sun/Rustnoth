@@ -29,6 +29,7 @@ pub(super) enum Command {
     QuitDesktop,
     NextUnit,
     Speak,
+    EnterCommand,
     ChatLog,
     Planning(bool),
     ExecutePlan,
@@ -80,6 +81,7 @@ impl Command {
             Self::QuitDesktop => ("quit-to-desktop", "Quit to Desktop"),
             Self::NextUnit => ("cycle", "Next Unit"),
             Self::Speak => ("speak", "Speak"),
+            Self::EnterCommand => ("command", "Enter Command"),
             Self::ChatLog => ("chatlog", "Chat Log"),
             Self::Planning(_) => ("wbtoggle", "whiteboard^Planning Mode"),
             Self::ExecutePlan => ("wbexecuteaction", "whiteboard^Execute Action"),
@@ -240,6 +242,7 @@ pub(super) fn available(objectives: bool, units: bool, can_cycle: bool, actions:
         commands.push(Command::NextUnit)
     }
     commands.push(Command::Speak);
+    commands.push(Command::EnterCommand);
     for c in [Command::Recruit, Command::Recall] {
         if destination(c, actions, None).is_some() {
             commands.push(c)
@@ -332,7 +335,7 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
         .filter(|c| match group {
             Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::StatusTable | Command::UnitList | Command::Turns(_) | Command::Save | Command::SaveReplay | Command::SaveMap | Command::ChatLog | Command::Quit | Command::QuitDesktop),
             Group::Turns(mode) => *c == Command::SaveLoadHelp || matches!(c, Command::GoTurn(m, _) if *m == mode),
-            Group::Actions => matches!(c, Command::Planning(_) | Command::ExecutePlan | Command::ExecuteAllPlans | Command::DeletePlan | Command::NextUnit | Command::Speak | Command::Recruit | Command::Recall | Command::Undo | Command::Redo | Command::ShowEnemyMoves | Command::BestEnemyMoves | Command::DelayShroud(_) | Command::UpdateShroud | Command::LabelSettings),
+            Group::Actions => matches!(c, Command::Planning(_) | Command::ExecutePlan | Command::ExecuteAllPlans | Command::DeletePlan | Command::NextUnit | Command::Speak | Command::EnterCommand | Command::Recruit | Command::Recall | Command::Undo | Command::Redo | Command::ShowEnemyMoves | Command::BestEnemyMoves | Command::DelayShroud(_) | Command::UpdateShroud | Command::LabelSettings),
             Group::Context => matches!(c, Command::ExecutePlan | Command::DeletePlan | Command::MovePlanUp | Command::MovePlanDown | Command::Undo | Command::Redo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::Rename(_) | Command::RecruitAt(_) | Command::RecallAt(_) | Command::SetLabel(_) | Command::ClearLabels),
         })
         .collect();
@@ -351,7 +354,7 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
             Command::Undo | Command::Redo => 0, Command::ExecuteAllPlans => 1, Command::ExecutePlan => 2,
             Command::DeletePlan => 3, Command::Planning(_) => 4, Command::NextUnit => 5, Command::Speak => 6,
             Command::Recruit => 7, Command::Recall => 8, Command::DelayShroud(_) => 9,
-            Command::UpdateShroud => 10, Command::LabelSettings => 11, _ => 8,
+            Command::UpdateShroud => 10, Command::LabelSettings => 11, Command::EnterCommand => u8::MAX, _ => 8,
         });
     }
     entries
@@ -747,11 +750,11 @@ mod tests {
             to: target,
             unit_type: "Mage".into(),
         }];
-        assert_eq!(items(Group::Actions, &available(false, false, false, &[])), [Command::Speak]);
+        assert_eq!(items(Group::Actions, &available(false, false, false, &[])), [Command::Speak, Command::EnterCommand]);
         assert_eq!(destination(Command::Recruit, &actions, None), Some(target));
         assert_eq!(
             items(Group::Actions, &available(true, false, false, &actions)),
-            [Command::Speak, Command::Recruit]
+            [Command::Speak, Command::Recruit, Command::EnterCommand]
         );
         assert_eq!(geometry(1024.0, 768.0).0[1].x, 100.0);
         assert_eq!(geometry(800.0, 600.0).0[1].x, 55.0);
