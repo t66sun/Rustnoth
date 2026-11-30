@@ -28,6 +28,13 @@ pub(super) struct Restore {
 }
 
 impl Restore {
+    pub fn take_campaign(&mut self) -> Result<Option<(Browser, engine_lite::fixed_match::carryover::CampaignCarryover)>, Box<dyn Error>> {
+        if self.watch_replay { return Ok(None); }
+        let Some(browser) = self.campaign.take() else { return Ok(None) };
+        let roster = self.replay_roster.take().ok_or("Missing incoming campaign roster")?;
+        Ok(Some((browser, roster)))
+    }
+
     pub fn is_replay(&self) -> bool {
         self.campaign.is_none() && self.replay_roster.is_some()
     }
@@ -446,10 +453,12 @@ gold=20
         fs::remove_file(file).unwrap();
         fs::remove_dir_all(maps).unwrap();
         let (mut restored, players) = load(&slots(&base).unwrap()[0], &temp).unwrap();
-        let checkpoint = restored.restore.take().unwrap();
+        let mut checkpoint = restored.restore.take().unwrap();
         assert!(!checkpoint.is_replay());
-        let campaign = checkpoint.campaign.unwrap();
-        let mut route = checkpoint.replay_roster.unwrap();
+        checkpoint.watch_replay = true;
+        assert!(checkpoint.take_campaign().unwrap().is_none());
+        checkpoint.watch_replay = false;
+        let (campaign, mut route) = checkpoint.take_campaign().unwrap().unwrap();
         let mut resumed = Session::with_players(restored.scenario.start_campaign(restored.seed, |_| unreachable!(), Some(&mut route)).unwrap(), players);
         for command in checkpoint.events { command.apply(&mut resumed).unwrap(); }
         assert_eq!(resumed.legal_actions(), live.legal_actions());

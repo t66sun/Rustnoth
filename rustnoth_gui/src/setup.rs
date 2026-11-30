@@ -219,7 +219,7 @@ impl Setup {
                     // Present loading feedback before parsing the original core catalog.
                     next_frame().await;
                     let result = match self.build() {
-                        Ok(board) => show_board(board, players).await,
+                        Ok(board) => show_board(board, players, None).await,
                         Err(cause) => Err(cause),
                     };
                     match result {
