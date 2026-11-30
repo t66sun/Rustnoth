@@ -82,7 +82,7 @@ pub(super) fn path_open(dir: &Path) -> std::io::Result<()> {
     opener.arg(dir).spawn().map(|_| ())
 }
 
-pub(super) async fn show(root: &Path, art: &Art) -> Result<(), Box<dyn Error>> {
+pub(super) async fn show(root: &Path, art: &super::DialogArt) -> Result<(), Box<dyn Error>> {
     let backdrop = Texture2D::from_image(&get_screen_data());
     let icon = load_texture(root, "data/core/images/wesnoth-icon.png")?;
     let skin = dialog::Skin::load(root);

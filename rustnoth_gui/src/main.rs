@@ -120,7 +120,7 @@ fn main() -> ExitCode {
         }
         macroquad::experimental::coroutines::start_coroutine(screenshot::listen());
         let result = match launch {
-            Launch::Title(title) => title.run(fullscreen, vec2(window_width as f32, window_height as f32)).await,
+            Launch::Title(title) => title.run().await,
             Launch::Campaign(browser) => browser.run().await,
             Launch::Board(data) => show_board(data, Players::HotSeat).await,
             Launch::Skirmish(setup) => setup.run().await,
@@ -340,7 +340,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
     let mouse_scroll_threshold = title_screen::profile::mouse_scroll_threshold(
         &title_screen::profile::read_profile().unwrap_or_default(),
     );
-    let skip_ai = display_preferences::skip_ai_moves()?;
+    let mut skip_ai = display_preferences::skip_ai_moves()?;
     let preference_dir = display_preferences::config_directory()?;
     let mut locale = title_screen::locale::Locale::load(&data.wesnoth_root, title_screen::locale::saved(&preference_dir)?)?;
     frame_trace::mark("art_begin");
@@ -377,8 +377,9 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
     let mut after_walk: Option<(engine_lite::fixed_match::attack_preview::AttackPreview, Option<String>)> = None;
     let mut confirmed_end_turn = false;
     let turn_confirmation = end_turn::Mode::load(&preference_dir)?;
-    let notify_turn = display_preferences::turn_dialog()?;
+    let mut notify_turn = display_preferences::turn_dialog()?;
     let mut notified = None;
+    let mut battle_dialogs = title_screen::BattleDialogs::new(&data.wesnoth_root);
     let mut end_report_shown = false;
     // Replay playback returns above. Read the award from the original scenario.
     let mut tutorial_award = data.lesson.as_ref().and_then(|lesson| lesson.victory_award).or(data.tutorial_award);
@@ -407,13 +408,10 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         }
         let mut commands = map_menus::available(
             session.has_authored_objectives(),
+            session.observation().is_some_and(|view| view.units.iter().any(|unit| unit.side == view.side)),
             session.observation().and_then(|v| map_menus::next_unit(v, selection.unit())).is_some(),
             session.legal_actions(),
         );
-        if session.observation().is_some_and(|view| view.units.iter().any(|unit| unit.side == view.side)) {
-            commands.insert(0, map_menus::Command::UnitList);
-        }
-        commands.insert(0, map_menus::Command::Save);
         if session.can_undo_tutorial_move() || data.lesson.as_ref().and_then(|lesson| lesson.undo_from(&session)).is_some() {
             commands.push(map_menus::Command::Undo);
         }
@@ -436,7 +434,13 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         let unit_list = top.command == Some(map_menus::Command::UnitList)
             || !walking && !dialogue_open && !show_objectives && !top.handled && commands.contains(&map_menus::Command::UnitList)
                 && is_key_pressed(KeyCode::U) && (is_key_down(KeyCode::LeftAlt) || is_key_down(KeyCode::RightAlt));
-        let modal_input = walking || dialogue_open || top.handled || show_objectives || unit_list;
+        let battle_dialog = match top.command {
+            Some(map_menus::Command::Dialog(dialog)) => Some(dialog),
+            None if !walking && !dialogue_open && !top.handled && !show_objectives && !unit_list && menu.is_none() =>
+                battle_dialogs.shortcut(),
+            _ => None,
+        };
+        let modal_input = walking || dialogue_open || top.handled || show_objectives || unit_list || battle_dialog.is_some();
         let save = menu.is_none()
             && (top.command == Some(map_menus::Command::Save) || !modal_input && save_dialog::save_pressed());
         let unit_command = top.command.or_else(|| {
@@ -542,7 +546,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             let reset = is_key_pressed(KeyCode::Home) && !dialogue_open;
             camera.update(render::board_viewport(), observation, reset);
             if let Some(focus) = session.dialogue().and_then(|line| line.focus) {
-                briefing_scroll = camera.scroll_briefing(focus, get_frame_time(), speed.scroll, art.animation_rate());
+                briefing_scroll = camera.scroll_briefing(focus, get_frame_time(), art.speed.scroll, art.animation_rate());
                 if !briefing_scroll { art.briefing_highlight = Some(focus.hex); }
             }
             let mut walk_camera_taken = false;
@@ -559,7 +563,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 } else {
                     0
                 };
-                let distance = speed.pan_distance(get_frame_time());
+                let distance = art.speed.pan_distance(get_frame_time());
                 camera.pan([horizontal as f32 * distance, (vertical + edge) as f32 * distance]);
             } else if walking && !reset && menu.is_none()
                 && session.dialogue().is_none() && !session.has_objective_notice()
@@ -845,9 +849,25 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                     .map(|line| render::draw_dialogue(line, &data.assets, art, dialogue_page))
             },
         );
+        if let Some(dialog) = battle_dialog {
+            if let Err(error) = battle_dialogs.show(dialog, &data, session.observation(), &mut locale).await {
+                message = Some(error.to_string());
+            }
+            if dialog == title_screen::BattleDialog::Preferences {
+                art.show_grid = display_preferences::grid()?;
+                art.speed = display_preferences::speed::Speed::load()?;
+                notify_turn = display_preferences::turn_dialog()?;
+                skip_ai = display_preferences::skip_ai_moves()?;
+                if matches!(session.state(), engine_lite::fixed_match::MatchState::Playing(_)) {
+                    save_victory_replay = campaign && display_preferences::save_replays()?;
+                }
+            }
+            next_frame().await;
+            continue;
+        }
         if let Some(at) = describe && let Some(view) = session.observation()
             && let Some(unit) = view.units.iter().find(|u| u.position == at) {
-            if let Err(error) = title_screen::show_unit(&data, view, &unit.type_id, &mut locale).await {
+            if let Err(error) = title_screen::show_board_help(&data, Some(view), Some(&unit.type_id), &mut locale).await {
                 message = Some(error.to_string());
             }
             next_frame().await;

@@ -1,7 +1,7 @@
 //! Native help browser opened by the title screen's Help button or F1.
 mod book;
 mod unit;
-pub(crate) use unit::show_unit;
+pub(crate) use unit::show_board_help;
 
 use super::{Art, centered, dialog, image, load_texture, preferences::tiled};
 use book::{Book, Span, Topic};
