@@ -462,7 +462,9 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         if session.can_undo_tutorial_move() || data.lesson.as_ref().and_then(|lesson| lesson.undo_from(&session)).is_some() {
             commands.push(map_menus::Command::Undo);
         }
-        if session.can_show_enemy_moves() { commands.push(map_menus::Command::ShowEnemyMoves); }
+        if session.can_show_enemy_moves() {
+            commands.extend([map_menus::Command::ShowEnemyMoves, map_menus::Command::BestEnemyMoves]);
+        }
         let hovered = camera.hex_at(top_menu.target_point(Vec2::from(mouse_position()).to_array()));
         let described = session.observation().and_then(|view| {
             map_menus::described_unit(hovered, selection.unit(), |at| view.units.iter().any(|u| u.position == at))
@@ -550,6 +552,9 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         if menu.is_none() && (top.command == Some(map_menus::Command::ShowEnemyMoves)
             || !input_blocked && map_menus::enemy_moves_hotkey()) {
             session.show_enemy_moves(camera.hex_at(Vec2::from(mouse_position()).to_array()));
+        } else if menu.is_none() && (top.command == Some(map_menus::Command::BestEnemyMoves)
+            || !input_blocked && map_menus::command_hotkey(KeyCode::B)) {
+            session.show_best_enemy_moves(camera.hex_at(Vec2::from(mouse_position()).to_array()));
         }
         let board_command = top.command.or_else(|| {
             if !input_blocked && menu.is_none() { map_menus::zoom_hotkey() } else { None }
