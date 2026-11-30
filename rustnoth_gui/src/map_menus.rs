@@ -177,6 +177,26 @@ pub(super) fn enemy_moves_hotkey() -> bool {
         && ![KeyCode::LeftShift, KeyCode::RightShift, KeyCode::LeftAlt, KeyCode::RightAlt].into_iter().any(is_key_down)
 }
 
+pub(super) fn order_shortcut(commands: &[Command], pressed: impl Fn(KeyCode) -> bool,
+    down: impl Fn(KeyCode) -> bool) -> Option<Command> {
+    use KeyCode::*;
+    let ctrl = down(LeftControl) || down(RightControl);
+    let cmd = down(LeftSuper) || down(RightSuper);
+    let alt = down(LeftAlt) || down(RightAlt);
+    let shift = down(LeftShift) || down(RightShift);
+    let recruit_mod = if cfg!(target_os = "macos") { cmd && !ctrl } else { ctrl && !cmd };
+    let order = if !shift && !alt && !ctrl && !cmd && pressed(N) {
+        Command::NextUnit
+    } else if !shift && !alt && recruit_mod && pressed(R) {
+        Command::Recruit
+    } else if !shift && alt && !ctrl && !cmd && pressed(R) {
+        Command::Recall
+    } else {
+        return None;
+    };
+    commands.contains(&order).then_some(order)
+}
+
 fn items(group: Group, commands: &[Command]) -> Vec<Command> {
     commands
         .iter()
@@ -391,6 +411,21 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn keyboard_orders_match_available_actions_and_require_the_exact_chord() {
+        use KeyCode::*;
+        let available = [Command::NextUnit, Command::Recruit, Command::Recall];
+        let read = |commands: &[Command], key, mods: &[KeyCode]| {
+            order_shortcut(commands, |k| k == key, |k| mods.contains(&k))
+        };
+        let modifier = if cfg!(target_os = "macos") { RightSuper } else { RightControl };
+        assert_eq!(read(&available, N, &[]), Some(Command::NextUnit));
+        assert_eq!(read(&available, R, &[modifier]), Some(Command::Recruit));
+        assert_eq!(read(&available, R, &[LeftAlt]), Some(Command::Recall));
+        assert_eq!(read(&available, R, &[modifier, LeftAlt]), None);
+        assert_eq!(read(&available, N, &[LeftShift]), None);
+        assert_eq!(read(&available[..2], R, &[RightAlt]), None);
+    }
     #[test]
     fn window_edges_use_the_native_threshold_and_release_over_menus() {
         let mut state = State::default();
