@@ -299,6 +299,53 @@ mod tests {
     use rustnoth_gui::session::Session;
 
     #[test]
+    fn statistics_rebuild_the_current_side_recruits_and_recall_value_from_disk() {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("rustnoth-statistics-{stamp}"));
+        fs::create_dir_all(root.join("data/core/images")).unwrap();
+        let source = br#"[scenario]
+id=castles
+map_data="Xv,Xv,Xv,Xv,Xv,Xv
+Xv,1 Kh,Ch,Ch,2 Kh,Xv
+Xv,Xv,Xv,Xv,Xv,Xv"
+[side]
+type=Guard
+gold=50
+recruit=Guard
+recall_cost=12
+[unit]
+id=veteran
+type=Guard
+placement=recall
+[/unit]
+[/side]
+[side]
+type=Guard
+[/side]
+[/scenario]"#;
+        let core = b"[units]\n[unit_type]\nid=Guard\nhitpoints=24\ncost=7\n[/unit_type]\n[/units]\n[terrain_type]\nstring=Kh\nrecruit_from=yes\nrecruit_onto=yes\n[/terrain_type]\n[terrain_type]\nstring=Ch\nrecruit_onto=yes\n[/terrain_type]";
+        let board = BoardData::from_source(source,core,root.clone(),root.clone(),42).unwrap();
+        let slots_dir = root.join("saves");
+        {
+            let mut game = Session::new(board.scenario.start(42, |_| unreachable!()).unwrap());
+            game.apply(Action::Recruit { unit_type: "Guard".into(), to: Hex{x:1,y:0} }).unwrap();
+            game.apply(Action::Recall { unit_id: "veteran".into(), to: Hex{x:2,y:0} }).unwrap();
+            save(&slots_dir, "Statistics", &board, Players::HotSeat, None, game.history(), None, None, None).unwrap();
+        }
+        let (mut board, players) = load(&slots(&slots_dir).unwrap()[0], &root).unwrap();
+        let checkpoint = board.restore.take().unwrap();
+        let mut game = Session::with_players(board.scenario.start(board.seed, |_| unreachable!()).unwrap(), players);
+        for event in checkpoint.events { event.apply(&mut game).unwrap(); }
+        let stats = game.statistics().unwrap();
+        assert_eq!((stats.recruits.kinds["Guard"],stats.recruits.value), (1,7));
+        assert_eq!((stats.recalls.kinds["Guard"],stats.recalls.value), (1,7));
+        game.apply(Action::EndTurn).unwrap();
+        assert_eq!(game.observation().unwrap().side,2);
+        assert!(game.statistics().unwrap().recruits.kinds.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn saving_an_unfinished_skirmish_as_replay_reopens_at_its_first_command() {
         let temp = std::env::temp_dir().join(format!("rustnoth-manual-replay-{}", std::process::id()));
         fs::create_dir_all(temp.join("data/core/images")).unwrap();

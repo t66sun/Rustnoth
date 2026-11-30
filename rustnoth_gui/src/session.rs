@@ -86,7 +86,8 @@ impl<'rules> Session<'rules> {
         Self::with_players(game, Players::HotSeat)
     }
 
-    pub fn with_players(game: FixedMatch<'rules>, players: Players) -> Self {
+    pub fn with_players(mut game: FixedMatch<'rules>, players: Players) -> Self {
+        game.enable_statistics();
         let mut session = Self {
             economy: None, tutorial_hint: String::new(), tutorial_undo: None,
             animate_combat: false, live_command_seed: None, seed_moves_and_recruits: false, last_combat: None,
@@ -171,6 +172,10 @@ impl<'rules> Session<'rules> {
     pub fn side_status(&self) -> Vec<engine_lite::fixed_match::status_table::SideStatus> {
         self.observation().map(|v| self.game.status_table(v, |side| self.players.controller(&self.game, side)))
             .unwrap_or_default()
+    }
+
+    pub fn statistics(&self) -> Option<&engine_lite::fixed_match::statistics::SideStatistics> {
+        self.game.statistics(self.observation()?.side)
     }
 
     pub fn history(&self) -> &[crate::save_replay::Event] { &self.history }

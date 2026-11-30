@@ -47,6 +47,7 @@ pub mod move_preview;
 pub mod enemy_moves;
 pub mod unit_report;
 pub mod status_table;
+pub mod statistics;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Action {
@@ -154,6 +155,7 @@ impl<'a> DecisionPositions<'a> {
 ///
 /// It ends when no surviving leaders are enemies or the scenario reaches the round limit.
 pub struct FixedMatch<'data> {
+    statistics: Vec<statistics::SideStatistics>,
     scenario: ScenarioStart<'data>,
     rules: Rules<'data>,
     rng: ReplayRng,
@@ -217,6 +219,7 @@ impl<'data> FixedMatch<'data> {
             current_round: scenario.start_round,
             kill_stack: Vec::new(),
             deferred_sight: BTreeSet::new(),
+            statistics: Vec::new(),
             firing_enemies_defeated: false,
             vision: scenario.sides.iter().map(|side| VisibilityMask::from_side(map, side)).collect(),
             state: MatchState::Playing(Turn {
@@ -701,8 +704,11 @@ impl<'data> FixedMatch<'data> {
                 self.commit_deferred_sight(turn.side);
                 if self.apply_scenario_attack(turn, attack, display)? {
                     let board = &mut self.scenario.board;
-                    board.advance_after_combat(choice.from, attacker, supports_unit);
-                    board.advance_after_combat(choice.to, defender, supports_unit);
+                    for (at, preferred) in [(choice.from, attacker), (choice.to, defender)] {
+                        board.advance_after_combat(at, preferred, supports_unit, |side, kind| {
+                            if let Some(stats) = self.statistics.get_mut(side - 1) { stats.advancements.add(kind); }
+                        });
+                    }
                 }
                 self.refog(defender_side);
                 self.reveal_travelled_hexes(choice.from, [choice.from]);
@@ -752,6 +758,9 @@ impl<'data> FixedMatch<'data> {
                         return Err(MatchError::EmptyTurnController);
                     }
                     self.state = MatchState::Playing(next);
+                    if let Some(stats) = self.statistics.get_mut(next.side-1) {
+                        stats.turn = Default::default();
+                    }
                     self.current_round = next.round;
                     self.with_events(|events, state| events.begin_turn(next, end_round, state))?;
                     if !matches!(self.state, MatchState::Playing(_)) { return Ok(self.state()); }
@@ -1309,6 +1318,7 @@ Xv,Xv,Xv,Xv"
         let mut game = start_game();
 
         let from = Hex { x: 0, y: 0 };
+        game.enable_statistics();
         let to = Hex { x: 1, y: 0 };
         let attack = AttackChoice { from, to, weapon: 0 };
         assert_eq!(
@@ -1334,6 +1344,14 @@ Xv,Xv,Xv,Xv"
             (defender.id.as_deref(), defender.side, defender.can_recruit),
             (Some("East"), 2, true)
         );
+        assert_eq!(game.statistics(1).unwrap().advancements.kinds["Veteran"], 1);
+        assert_eq!(game.statistics(1).unwrap().advancements.kinds["Champion"], 1);
+        assert_eq!(game.statistics(2).unwrap().advancements.kinds["Veteran"], 1);
+        assert!(!game.statistics(2).unwrap().turn[1].chances.is_empty());
+        game.step(Action::EndTurn).unwrap();
+        assert!(game.statistics(2).unwrap().turn[1].chances.is_empty());
+        assert!(!game.statistics(2).unwrap().overall[1].chances.is_empty());
+        assert!(!game.statistics(1).unwrap().turn[0].chances.is_empty());
 
         let mut game = start_game();
         let before = game.audit_snapshot();

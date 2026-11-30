@@ -96,6 +96,9 @@ impl FixedMatch<'_> {
             return Err(MatchError::InvalidRecall);
         }
         self.scenario.board.place_recall(side, unit_id, to).ok_or(MatchError::InvalidRecall)?;
+        if let Some(stats) = self.statistics.get_mut(side - 1) {
+            stats.recalls.add(self.scenario.board.unit_at(to).expect("placed veteran").unit_type);
+        }
         self.gold[side - 1] -= cost;
         self.capture_village(side, to)?;
         Ok(())
@@ -120,6 +123,9 @@ impl FixedMatch<'_> {
             .board
             .place_random_recruit(side, unit_type, to, &mut self.rng)
             .map_err(|_| MatchError::InvalidRecruit)?;
+        if let Some(stats) = self.statistics.get_mut(side - 1) {
+            stats.recruits.add(self.scenario.board.unit_at(to).expect("placed recruit").unit_type);
+        }
         self.gold[side - 1] -= cost;
         self.capture_village(side, to)?;
         Ok(())

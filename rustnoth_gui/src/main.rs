@@ -39,6 +39,7 @@ mod replay_viewer;
 mod save_dialog;
 mod unit_list;
 mod status_table;
+mod statistics;
 mod scenario_report;
 mod screenshot;
 mod title_screen;
@@ -1052,6 +1053,15 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                     Ok(()) => format!("Saved {name}"),
                     Err(e) => format!("Save failed: {e}"),
                 });
+            }
+            next_frame().await;
+            continue;
+        }
+        if top.command == Some(map_menus::Command::Statistics)
+            && let (Some(stats), Some(view)) = (session.statistics(), session.observation())
+        {
+            if let Err(error) = statistics::show(&data, stats, view.side, players, &locale, &art).await {
+                message = Some(error.to_string());
             }
             next_frame().await;
             continue;
