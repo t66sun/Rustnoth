@@ -429,8 +429,10 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             }
             commands.push(map_menus::Command::Describe(at));
         }
+        let can_open_context = session.observation().is_some() && hovered.is_some() && selection.unit().is_none() && menu.is_none()
+            && session.enemy_reach().is_none();
         let auto_objectives = !walking && session.has_objective_notice();
-        let top = if walking || dialogue_open || auto_objectives { map_menus::Response {handled:false,command:None} } else { top_menu.input(&commands) };
+        let top = if walking || dialogue_open || auto_objectives { map_menus::Response {handled:false,command:None} } else { top_menu.input(&commands, can_open_context) };
         let show_objectives = auto_objectives || session.has_authored_objectives() && !walking && !dialogue_open
             && (top.command == Some(map_menus::Command::Objectives) || !top.handled && render::objectives::hotkey());
         let unit_list = top.command == Some(map_menus::Command::UnitList)
@@ -463,7 +465,13 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             || !input_blocked && map_menus::enemy_moves_hotkey()) {
             session.show_enemy_moves(camera.hex_at(Vec2::from(mouse_position()).to_array()));
         }
-        match top.command {
+        let board_command = top.command.or_else(|| {
+            if !input_blocked && menu.is_none() { map_menus::zoom_hotkey() } else { None }
+        });
+        match board_command {
+            Some(map_menus::Command::ZoomIn) => camera.step_zoom(true),
+            Some(map_menus::Command::ZoomOut) => camera.step_zoom(false),
+            Some(map_menus::Command::ZoomDefault) => camera.toggle_default_zoom(),
             Some(map_menus::Command::Quit) => return Ok(None),
             Some(map_menus::Command::Undo) => {
                 let restart = || -> Result<_, Box<dyn Error>> {
@@ -528,7 +536,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             message = None;
             let pointer = Vec2::from(mouse_position());
             let view = render::board_viewport();
-            if data.lesson.is_some() && Rect::new(view.x, view.y, view.width, view.height).contains(pointer)
+            if can_open_context && data.lesson.is_some() && Rect::new(view.x, view.y, view.width, view.height).contains(pointer)
                 && let Some(hex) = camera.hex_at(pointer.to_array()) {
                 top_menu.open_recruit_at(hex, pointer, session.legal_actions());
             }
@@ -539,7 +547,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         art.briefing_highlight = None;
         let mut minimap_action = false;
         if let Some(observation) = session.observation() {
-            let reset = is_key_pressed(KeyCode::Home) && !dialogue_open;
+            let reset = is_key_pressed(KeyCode::Home) && !dialogue_open && !top.handled;
             camera.update(render::board_viewport(), observation, reset);
             if let Some(focus) = session.dialogue().and_then(|line| line.focus) {
                 briefing_scroll = camera.scroll_briefing(focus, get_frame_time(), speed.scroll, art.animation_rate());

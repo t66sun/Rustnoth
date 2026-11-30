@@ -23,6 +23,9 @@ pub(super) enum Command {
     Disband,
     Recall,
     Undo,
+    ZoomIn,
+    ZoomOut,
+    ZoomDefault,
 }
 impl Command {
     fn label(self) -> &'static str {
@@ -38,6 +41,9 @@ impl Command {
             Self::Describe(_) => "Unit Description",
             Self::Disband => "Dismiss veteran",
             Self::Undo => "Undo",
+            Self::ZoomIn => "Zoom In",
+            Self::ZoomOut => "Zoom Out",
+            Self::ZoomDefault => "Default Zoom",
         }
     }
 }
@@ -48,6 +54,7 @@ pub(super) struct State {
     cursor: usize,
     context: Vec2,
     context_target: Vec2,
+    right_pressed_on_map: bool,
 }
 pub(super) struct Response {
     pub handled: bool,
@@ -157,8 +164,23 @@ pub(super) fn enemy_moves_hotkey() -> bool {
         && ![KeyCode::LeftShift, KeyCode::RightShift, KeyCode::LeftAlt, KeyCode::RightAlt].into_iter().any(is_key_down)
 }
 
+pub(super) fn zoom_hotkey() -> Option<Command> {
+    use KeyCode::*;
+    if [LeftControl, RightControl, LeftAlt, RightAlt, LeftSuper, RightSuper].into_iter().any(is_key_down) {
+        return None;
+    }
+    if [Equal, KpAdd, KpEqual].into_iter().any(is_key_pressed) {
+        Some(Command::ZoomIn)
+    } else if !is_key_down(LeftShift) && !is_key_down(RightShift)
+        && [Minus, KpSubtract].into_iter().any(is_key_pressed) {
+        Some(Command::ZoomOut)
+    } else {
+        None
+    }
+}
+
 fn items(group: Group, commands: &[Command]) -> Vec<Command> {
-    commands
+    let mut entries: Vec<_> = commands
         .iter()
         .copied()
         .filter(|c| match group {
@@ -166,7 +188,11 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
             Group::Actions => matches!(c, Command::NextUnit | Command::Recruit | Command::Recall | Command::Undo | Command::ShowEnemyMoves),
             Group::Context => matches!(c, Command::Undo | Command::Describe(_) | Command::RecruitAt(_)),
         })
-        .collect()
+        .collect();
+    if group == Group::Context {
+        entries.extend([Command::ZoomIn, Command::ZoomOut, Command::ZoomDefault]);
+    }
+    entries
 }
 fn row(button: Rect, i: usize, scale: f32) -> Rect {
     Rect::new(
@@ -215,7 +241,14 @@ impl State {
         Some((hex, Rect::new(pointer.x.min(screen_width() - w), pointer.y.min(screen_height() - h), w, h)))
     }
 
-    pub fn input(&mut self, commands: &[Command]) -> Response {
+    fn context_click(&mut self, can_open: bool, down: bool, up: bool) -> bool {
+        if down {
+            self.right_pressed_on_map = can_open;
+        }
+        up && std::mem::take(&mut self.right_pressed_on_map) && can_open
+    }
+
+    pub fn input(&mut self, commands: &[Command], can_open_context: bool) -> Response {
         let (bounds, s, _) = geometry(screen_width(), screen_height());
         let pointer = Vec2::from(mouse_position());
         let group_at = |p| {
@@ -225,6 +258,11 @@ impl State {
                 .map(|i| if i == 0 { Group::Menu } else { Group::Actions })
         };
         let click = is_mouse_button_pressed(MouseButton::Left);
+        let open_context = self.context_click(
+            can_open_context && self.open.is_none() && self.recruit_at.is_none(),
+            is_mouse_button_pressed(MouseButton::Right),
+            is_mouse_button_released(MouseButton::Right),
+        );
         if let Some((hex, row)) = self.recruit_row(s) {
             let choose = click && row.contains(pointer) || is_key_pressed(KeyCode::Enter);
             if choose || click || is_key_pressed(KeyCode::Escape) || is_mouse_button_pressed(MouseButton::Right) {
@@ -235,8 +273,7 @@ impl State {
         let prior = self.open;
         let mut command = None;
         if prior.is_none() {
-            if is_mouse_button_pressed(MouseButton::Right) && crate::render::board_viewport().contains(pointer.to_array())
-                && !items(Group::Context, commands).is_empty() {
+            if open_context {
                 self.open = Some(Group::Context);
                 self.cursor = 0;
                 self.context_target = pointer;
@@ -414,7 +451,9 @@ mod tests {
         let state = State { open: Some(Group::Context), context_target: point, ..Default::default() };
         assert_eq!(state.target_point([650., 351.]), point.to_array());
         let commands = [Command::Quit, Command::Recruit, Command::Describe(hex)];
-        assert_eq!(items(Group::Context, &commands), [Command::Describe(hex)]);
+        assert_eq!(items(Group::Context, &commands), [
+            Command::Describe(hex), Command::ZoomIn, Command::ZoomOut, Command::ZoomDefault,
+        ]);
         assert!(!items(Group::Actions, &commands).contains(&Command::Describe(hex)));
         let selected = Hex { x: 4, y: 2 };
         assert_eq!(described_unit(Some(hex), Some(selected), |_| true), Some(hex));
@@ -433,13 +472,27 @@ mod tests {
         assert_eq!(state.recruit_at.unwrap().0, target);
     }
     #[test]
-    fn tutorial_context_menu_offers_only_the_available_undo() {
+    fn empty_terrain_offers_zoom_and_tutorial_undo_precedes_it_when_available() {
         let commands = [Command::Quit, Command::NextUnit, Command::Undo];
-        assert_eq!(items(Group::Context, &commands), [Command::Undo]);
-        assert!(items(Group::Context, &commands[..2]).is_empty());
+        let zoom = [Command::ZoomIn, Command::ZoomOut, Command::ZoomDefault];
+        assert_eq!(items(Group::Context, &commands[..2]), zoom);
+        assert_eq!(items(Group::Context, &commands), [
+            Command::Undo, Command::ZoomIn, Command::ZoomOut, Command::ZoomDefault,
+        ]);
         let state = State { context: vec2(100., 200.), ..Default::default() };
         let row = row(state.anchor(Group::Context, geometry(1024., 768.).0), 0, 1.);
         assert_eq!(row, Rect::new(100., 200., 192., 27.));
+    }
+    #[test]
+    fn releasing_a_deselection_or_sidebar_click_does_not_open_the_context_menu() {
+        let mut state = State::default();
+        assert!(!state.context_click(false, true, false));
+        assert!(!state.context_click(true, false, true));
+        assert!(!state.context_click(true, true, false));
+        assert!(!state.context_click(false, false, true));
+        assert!(!state.context_click(true, true, false));
+        assert!(state.context_click(true, false, true));
+        assert!(!state.context_click(true, false, true));
     }
     #[test]
     fn actions_only_offer_recruitment_with_a_legal_castle_destination() {
