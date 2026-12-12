@@ -24,6 +24,7 @@ struct Captions {
     values: [Label; FACTORS.len()],
     skip_ai: Label,
     turn_dialog: Label,
+    planning_on_start: Label,
     accelerated: Label,
     save_replays: Label,
     fullscreen: Label,
@@ -45,6 +46,7 @@ impl Captions {
             values: FACTORS.map(|n| Label::new(art, font, &n.to_string(), 15, text)),
             skip_ai: label("Skip AI moves", 15, gold),
             turn_dialog: label("Turn dialog", 15, gold),
+            planning_on_start: label("Enable planning mode on start", 15, gold),
             accelerated: label("Accelerated speed", 15, gold),
             save_replays: label("Save replays at the end of scenarios", 15, gold),
             fullscreen: label("Full screen", 15, gold),
@@ -84,14 +86,14 @@ pub(crate) fn tiled(rect: Rect, texture: &Texture2D) {
 enum Page { General, Hotkeys, Display }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Control { GeneralTab, HotkeysTab, DisplayTab, Scroll, SkipAi, Accelerated, Factor, TurnDialog, SaveReplays, Fullscreen, Grid,
+enum Control { GeneralTab, HotkeysTab, DisplayTab, Scroll, SkipAi, Accelerated, Factor, TurnDialog, PlanningOnStart, SaveReplays, Fullscreen, Grid,
     HotkeyFilter, HotkeyList, HotkeyAdd, HotkeyClear, HotkeyDefaults, About, Close }
 
 impl Page {
     fn controls(self) -> &'static [Control] {
         use Control::*;
         match self {
-            Self::General => &[GeneralTab, HotkeysTab, DisplayTab, Scroll, SkipAi, Accelerated, Factor, TurnDialog, SaveReplays, About, Close],
+            Self::General => &[GeneralTab, HotkeysTab, DisplayTab, Scroll, SkipAi, Accelerated, Factor, TurnDialog, PlanningOnStart, SaveReplays, About, Close],
             Self::Display => &[GeneralTab, HotkeysTab, DisplayTab, Fullscreen, Grid, About, Close],
             Self::Hotkeys => &[GeneralTab, HotkeysTab, DisplayTab, HotkeyFilter, HotkeyList,
                 HotkeyAdd, HotkeyClear, HotkeyDefaults, About, Close],
@@ -135,6 +137,7 @@ impl Layout {
             SkipAi => self.rect(217., 93., 557., 19.),
             Accelerated => self.rect(217., 122., 557., 19.),
             TurnDialog => self.rect(217., 246., 557., 19.),
+            PlanningOnStart => self.rect(217., 275., 557., 19.),
             SaveReplays => self.rect(217., 373., 557., 19.),
             Factor => self.rect(242., 176., 533., 22.),
             Fullscreen => self.rect(217., 118., 557., 19.),
@@ -253,6 +256,7 @@ pub(super) async fn show(
     let mut grid = display_preferences::grid()?;
     let mut skip_ai = display_preferences::skip_ai_moves()?;
     let mut turn_dialog = display_preferences::turn_dialog()?;
+    let mut planning_on_start = display_preferences::planning_on_start()?;
     let mut save_replays = display_preferences::save_replays()?;
     let mut page = Page::General;
     let mut focus = GeneralTab;
@@ -306,6 +310,8 @@ pub(super) async fn show(
             Some(Accelerated) => { speed.accelerated = !speed.accelerated; Ok(()) }
             Some(SkipAi) => display_preferences::save_skip_ai_moves(!skip_ai).map(|()| skip_ai = !skip_ai),
             Some(TurnDialog) => display_preferences::set_turn_dialog(!turn_dialog).map(|()| turn_dialog = !turn_dialog),
+            Some(PlanningOnStart) => display_preferences::set_planning_on_start(!planning_on_start)
+                .map(|()| planning_on_start = !planning_on_start),
             Some(SaveReplays) => display_preferences::set_save_replays(!save_replays).map(|()| save_replays = !save_replays),
             Some(Grid) => display_preferences::save_grid(!grid).map(|()| grid = !grid),
             Some(Fullscreen) => display_preferences::save(!fullscreen).map(|()| {
@@ -348,6 +354,8 @@ pub(super) async fn show(
                 captions.scroll.draw(vec2(window.x + 217., caption_y(layout.control(Scroll), captions.scroll.size.y)));
                 skin.check(layout.control(SkipAi), &captions.skip_ai, skip_ai, highlight == Some(SkipAi));
                 skin.check(layout.control(TurnDialog), &captions.turn_dialog, turn_dialog, highlight == Some(TurnDialog));
+                skin.check(layout.control(PlanningOnStart), &captions.planning_on_start,
+                    planning_on_start, highlight == Some(PlanningOnStart));
                 skin.check(layout.control(SaveReplays), &captions.save_replays,
                     save_replays, highlight == Some(SaveReplays));
                 skin.check(layout.control(Accelerated), &captions.accelerated, speed.accelerated, highlight == Some(Accelerated));
@@ -416,6 +424,8 @@ mod tests {
         assert!(Page::General.controls().contains(&Control::Scroll));
         assert!(Page::General.controls().contains(&Control::SkipAi));
         assert!(Page::General.controls().contains(&Control::SaveReplays));
+        assert!(Page::General.controls().contains(&Control::PlanningOnStart));
+        assert_eq!(layout.control(Control::PlanningOnStart), Rect::new(420.,380.,557.,19.));
         assert_eq!(layout.control(Control::SaveReplays), Rect::new(420.,478.,557.,19.));
         assert_eq!(layout.control(Control::SkipAi), Rect::new(420.,198.,557.,19.));
         assert!(Page::Display.controls().contains(&Control::Fullscreen));
