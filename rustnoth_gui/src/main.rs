@@ -513,7 +513,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             session.observation().is_some(),
             session.observation().is_some_and(|view| view.units.iter().any(|unit| unit.side == view.side)),
             session.observation().and_then(|v| map_menus::next_unit(v, selection.unit())).is_some(),
-            session.castle_actions(),
+            session.castle_entries(),
         );
         if session.can_undo_tutorial_move() || data.lesson.as_ref().and_then(|lesson| lesson.undo_from(&session)).is_some()
             || data.lesson.is_none() && session.can_undo_move() {
@@ -535,8 +535,9 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             commands.extend([map_menus::Command::MovePlanUp, map_menus::Command::MovePlanDown]);
         }
         if session.observation().is_some() { commands.push(map_menus::Command::LabelSettings); }
-        if !session.whiteboard.active && let Some(sites) = session.empty_recall_sites() {
-            map_menus::empty_recall_commands(&mut commands, hovered, sites);
+        if let Some(sites) = session.empty_recall_sites() {
+            let target = hovered.filter(|at| session.whiteboard.can_place_at(*at));
+            map_menus::empty_recall_commands(&mut commands, target, sites);
         }
         let described = session.observation().and_then(|view| {
             map_menus::described_unit(hovered, selection.unit(), |at| view.units.iter().any(|u| u.position == at))
@@ -544,7 +545,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         let terrain_command = session.observation().and_then(|view| map_menus::terrain_command(hovered, &view.tiles));
         if menu.is_none() {
             if let Some(target) = hovered {
-                map_menus::castle_commands(&mut commands, target, session.castle_actions());
+                map_menus::castle_commands(&mut commands, target, session.castle_entries());
                 for (index, _, label, image) in session.scenario_menu(target) {
                     top_art.prepare_scenario(index, label, image, &data.assets, &data.wesnoth_root,
                         &mut locale, art.font.as_ref());
@@ -750,11 +751,14 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 if let Some(view) = session.observation()
                     && let Some(hex) = target {
                     selection.clear();
-                    let mut options = options_at(&selection,hex,view,session.legal_actions(),&data.assets,|id| session.recall_info(id));
+                    let mut options = options_at(&selection,hex,view,session.legal_actions(),&data.assets,|id| session.recall_option(id));
                     options.retain(|option| matches!((cmd,&option.action),
                         (map_menus::Command::Recruit | map_menus::Command::RecruitAt(_),Action::Recruit{..}) |
                         (map_menus::Command::Recall | map_menus::Command::RecallAt(_),Action::Recall{..})));
                     menu = menu::Menu::new(hex, options, |_|Vec::new());
+                }
+                if menu.is_none() && matches!(cmd, map_menus::Command::Recall | map_menus::Command::RecallAt(_)) {
+                    denial_message = Some(locale.game("You currently can’t recall at the highlighted location.").to_owned());
                 }
             }
             _ => {}
@@ -932,6 +936,26 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 end_prompt = turn_confirmation.prompt(&session, &data.skip_turn_confirmation);
                 end_prompt.is_none().then_some(Action::EndTurn)
             }
+        } else if let Some(Action::Recall { unit_id, to }) = menu_action {
+            menu = None;
+            match session.request_recall(unit_id, to) {
+                Ok(None) => {
+                    selection.clear();
+                    if let Some(view) = session.observation() {
+                        art.load_placements(&session.whiteboard, view.side, &data.assets);
+                    }
+                    None
+                }
+                Ok(action) => action,
+                Err(cost) => {
+                    denial_message = Some(locale.game_plural(
+                        "You must have at least 1 gold piece to recall a unit.",
+                        "You must have at least $cost gold pieces to recall this unit.",
+                        cost as u64,
+                    ).replace("$cost", &cost.to_string()));
+                    None
+                }
+            }
         } else if menu_action.is_some() {
             menu_action
         } else if clicked
@@ -952,17 +976,13 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 menu::Menu::new(position, options, |_| session.advancement_choices(plan.origin))
             } else if movement.is_some() {
                 None
-            } else if session.whiteboard.active {
-                if selection.unit().is_none() && session.whiteboard.can_place_at(position) {
-                    let mut options = options_at(&selection, position, observation, session.legal_actions(),
-                        &data.assets, |id| session.recall_info(id));
-                    options.retain(|option| matches!(option.action, Action::Recruit { .. }));
-                    menu::Menu::new(position, options, |_| Vec::new())
-                } else { None }
+            } else if session.whiteboard.active
+                && (selection.unit().is_some() || !session.whiteboard.can_place_at(position)) {
+                None
             } else {
                 menu::Menu::new(
                     position,
-                    options_at(&selection, position, observation, session.legal_actions(), &data.assets, |id| session.recall_info(id)),
+                    options_at(&selection, position, observation, session.legal_actions(), &data.assets, |id| session.recall_option(id)),
                     |from| session.advancement_choices(from),
                 )
             };

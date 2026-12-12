@@ -5,15 +5,26 @@ pub struct PlannedPlacement {
     pub to: Hex,
     pub unit_type: String,
     pub cost: i64,
+    unit_id: Option<String>,
 }
 
 impl PlannedPlacement {
     pub(super) fn action(&self) -> Action {
-        Action::Recruit { unit_type: self.unit_type.clone(), to: self.to }
+        match &self.unit_id {
+            Some(id) => Action::Recall { unit_id: id.clone(), to: self.to },
+            None => Action::Recruit { unit_type: self.unit_type.clone(), to: self.to },
+        }
     }
 
-    pub(super) fn affordable(&self, game: &FixedMatch<'_>, reserved: i64) -> bool {
-        game.planned_recruit_cost(&self.unit_type, reserved).is_some()
+    pub(super) fn affordable(&mut self, game: &FixedMatch<'_>, reserved: i64) -> bool {
+        if let Some(id) = &self.unit_id {
+            let Some(veteran) = game.planned_recall(id, reserved) else { return false };
+            self.cost = i64::from(veteran.cost);
+            veteran.type_id.clone_into(&mut self.unit_type);
+            true
+        } else {
+            game.planned_recruit_cost(&self.unit_type, reserved).is_some()
+        }
     }
 }
 
@@ -29,6 +40,10 @@ impl Whiteboard {
         self.placements().map(|plan| plan.cost).sum()
     }
 
+    fn recall_reserved(&self, id: &str) -> bool {
+        self.placements().any(|plan| plan.unit_id.as_deref() == Some(id))
+    }
+
     pub fn can_place_at(&self, at: Hex) -> bool {
         !self.active || !self.placements().any(|plan| plan.to == at)
             && !self.moves().any(|plan| plan.to == at)
@@ -36,14 +51,19 @@ impl Whiteboard {
 }
 
 impl Session<'_> {
-    /// All castle entry points share the same projected vacancies. Keep
-    /// unaffordable rows in the dialog so the player gets the purse message.
-    pub fn castle_actions(&self) -> impl Iterator<Item = &Action> + Clone {
+    /// Keep the Recall command visible even when all veterans are already planned.
+    pub fn castle_entries(&self) -> impl Iterator<Item = &Action> + Clone {
         self.legal_actions().iter().filter(|action| match action {
-            Action::Recruit { to, .. } => self.whiteboard.can_place_at(*to),
-            Action::Recall { .. } => !self.whiteboard.active,
+            Action::Recruit { to, .. } | Action::Recall { to, .. } => self.whiteboard.can_place_at(*to),
             _ => false,
         })
+    }
+
+    /// Choose destinations using the future roster. Keep unaffordable rows in
+    /// the dialog so the player gets the purse message.
+    pub fn castle_actions(&self) -> impl Iterator<Item = &Action> + Clone {
+        self.castle_entries().filter(|action| !matches!(action,
+            Action::Recall { unit_id, .. } if self.whiteboard.recall_reserved(unit_id)))
     }
 
     pub fn can_pay_recruit(&self, unit_type: &str) -> bool {
@@ -58,8 +78,35 @@ impl Session<'_> {
         let Some(cost) = self.game.planned_recruit_cost(&unit_type, self.whiteboard.reserved_gold()) else {
             return false;
         };
-        self.whiteboard.store(PlannedAction::Placement(PlannedPlacement { to, unit_type, cost }));
+        self.whiteboard.store(PlannedAction::Placement(PlannedPlacement { to, unit_type, cost, unit_id: None }));
         true
+    }
+
+    /// The future recall list omits planned veterans without changing the real roster.
+    pub fn recall_option(&self, id: &str) -> Option<engine_lite::fixed_match::RecallInfo<'_>> {
+        if self.whiteboard.recall_reserved(id) { return None; }
+        self.recall_info(id)
+    }
+
+    /// Return an immediate command outside planning, or the required fee on shortfall.
+    pub fn request_recall(&mut self, unit_id: String, to: Hex) -> Result<Option<Action>, i32> {
+        if !self.castle_actions().any(|option| matches!(option,
+            Action::Recall { unit_id: id, to: at } if *id == unit_id && *at == to)) {
+            return Ok(None);
+        }
+        let Some(veteran) = self.game.planned_recall(&unit_id, self.whiteboard.reserved_gold()) else {
+            return self.recall_info(&unit_id).map_or(Ok(None), |unit| Err(unit.cost));
+        };
+        if !self.whiteboard.active {
+            return Ok(Some(Action::Recall { unit_id, to }));
+        }
+        self.whiteboard.store(PlannedAction::Placement(PlannedPlacement {
+            to,
+            unit_type: veteran.type_id.to_owned(),
+            cost: i64::from(veteran.cost),
+            unit_id: Some(unit_id),
+        }));
+        Ok(None)
     }
 }
 
@@ -102,6 +149,19 @@ Xv,Xv,Xv,Xv,Xv,Xv,Xv,Xv"
         type=Guard
         gold=28
         recruit=Guard
+        recall_cost=18
+        [unit]
+            placement=recall
+            id=first
+            type=Guard
+            recall_cost=10
+            experience=7
+        [/unit]
+        [unit]
+            placement=recall
+            id=second
+            type=Guard
+        [/unit]
     [/side]
     [side]
         type=Guard
@@ -111,6 +171,71 @@ Xv,Xv,Xv,Xv,Xv,Xv,Xv,Xv"
 
     fn recruit(to: Hex) -> Action {
         Action::Recruit { to, unit_type: "Guard".into() }
+    }
+
+    #[test]
+    fn planned_recalls_reserve_each_veteran_once_and_charge_only_when_executed() {
+        let bundle = castle();
+        let mut session = Session::new(bundle.start(7, |_| unreachable!()).unwrap());
+        let a = Hex { x: 1, y: 0 };
+        let b = Hex { x: 2, y: 0 };
+        let recall = |id: &str, to| Action::Recall { unit_id: id.into(), to };
+        assert_eq!(session.request_recall("first".into(), a), Ok(Some(recall("first", a))));
+        session.whiteboard.active = true;
+        assert_eq!(session.request_recall("first".into(), a), Ok(None));
+        assert_eq!(session.whiteboard.reserved_gold(), 10);
+        assert!(session.recall_option("first").is_none());
+        assert_eq!(session.recall_info("first").unwrap().experience, 7);
+        assert!(!session.castle_actions().any(|action| action == &recall("first", b)));
+        assert!(!session.castle_actions().any(|action| action == &recall("second", a)));
+        assert!(session.castle_actions().any(|action| action == &recall("second", b)));
+        assert_eq!(session.request_recall("first".into(), b), Ok(None));
+        assert!(!session.plan_recruit(recruit(a)));
+        assert_eq!(session.whiteboard.numbering().collect::<Vec<_>>(), [(1, a)]);
+        session.whiteboard.delete(None, Some(a));
+        assert_eq!(session.whiteboard.reserved_gold(), 0);
+        assert!(session.recall_option("first").is_some());
+        assert_eq!(session.request_recall("second".into(), a), Ok(None));
+        assert_eq!(session.whiteboard.reserved_gold(), 18);
+        assert!(!session.can_pay_recruit("Guard"));
+        assert_eq!(session.request_recall("first".into(), b), Ok(None));
+        assert_eq!(session.whiteboard.reserved_gold(), 28);
+        assert!(session.castle_entries().any(|action| matches!(action, Action::Recall { .. })));
+        assert!(!session.castle_actions().any(|action| matches!(action, Action::Recall { .. })));
+        assert_eq!(session.observation().unwrap().gold, Some(28));
+        assert!(session.statistics().unwrap().recalls.kinds.is_empty());
+        assert!(session.history().is_empty());
+
+        session.whiteboard.start_batch(AfterMoves::Stop);
+        for (id, at, gold) in [("second", a, 10), ("first", b, 0)] {
+            let order = session.whiteboard.next_batch_action().unwrap().action;
+            assert_eq!(order, recall(id, at));
+            session.apply(order).unwrap();
+            assert!(session.recall_info(id).is_none());
+            assert_eq!(session.whiteboard.reserved_gold(), gold);
+            assert_eq!(session.observation().unwrap().gold, Some(gold));
+        }
+        assert_eq!(session.statistics().unwrap().recalls.kinds["Guard"], 2);
+        assert_eq!(session.history().len(), 2);
+    }
+
+    #[test]
+    fn recruitment_and_recall_share_the_budget_and_stale_recalls_stop_execution() {
+        let bundle = castle();
+        let mut session = Session::new(bundle.start(7, |_| unreachable!()).unwrap());
+        let a = Hex { x: 1, y: 0 };
+        let b = Hex { x: 2, y: 0 };
+        session.whiteboard.active = true;
+        assert!(session.plan_recruit(recruit(a)));
+        assert_eq!(session.request_recall("second".into(), b), Err(18));
+        assert_eq!(session.whiteboard.reserved_gold(), 14);
+        assert_eq!(session.request_recall("first".into(), b), Ok(None));
+        assert_eq!(session.whiteboard.reserved_gold(), 24);
+        session.whiteboard.start_batch(AfterMoves::EndTurn);
+        session.apply(Action::Disband { unit_id: "first".into() }).unwrap();
+        assert_eq!(session.whiteboard.reserved_gold(), 14);
+        assert!(session.whiteboard.next_batch_action().is_none());
+        assert_eq!(session.whiteboard.numbering().collect::<Vec<_>>(), [(1, a)]);
     }
 
     #[test]
