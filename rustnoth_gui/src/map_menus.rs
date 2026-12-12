@@ -183,6 +183,17 @@ pub(super) fn next_unit(view: &Observation, selected: Option<Hex>) -> Option<Hex
     Some(first)
 }
 
+pub(super) fn context_castle_commands(commands: &mut Vec<Command>, target: Hex,
+    session: &rustnoth_gui::session::Session<'_>) -> Option<Vec<Action>> {
+    if let Some((to, offers)) = session.leader_recruitment(target) {
+        castle_commands(commands, to, &offers);
+        Some(offers)
+    } else {
+        castle_commands(commands, target, session.castle_actions());
+        None
+    }
+}
+
 pub(super) fn castle_commands<'a>(commands: &mut Vec<Command>, target: Hex,
     actions: impl IntoIterator<Item = &'a Action> + Clone) {
     if actions.clone().into_iter().any(|action| matches!(action, Action::Recruit { to, .. } if *to == target)) {
@@ -684,6 +695,89 @@ mod tests {
         assert_eq!(key(&commands,Y,true), Some(ExecuteAllPlans));
         assert_eq!(key(&commands,H,false), Some(DeletePlan));
         assert_eq!(key(&[Planning(false)],Y,false), None);
+    }
+
+    #[test]
+    fn right_clicked_leader_uses_the_nearest_free_hex_and_only_their_own_offers() {
+        let bundle = engine_lite::scenario_bundle::Bundle::parse(br#"
+[terrain_type]
+string=Kh
+recruit_from=yes
+recruit_onto=yes
+[/terrain_type]
+[terrain_type]
+string=Ch
+recruit_onto=yes
+[/terrain_type]
+[units]
+[unit_type]
+id=Guard
+hitpoints=25
+cost=10
+[/unit_type]
+[unit_type]
+id=Archer
+hitpoints=20
+cost=12
+[/unit_type]
+[/units]
+[scenario]
+map_data="Xv,Xv,Xv,Xv,Xv,Xv,Xv,Xv,Xv,Xv,Xv,Xv
+Xv,Ch,Ch,1 Kh,Ch,Kh,Gg,Kh,Ch,Gg,2 Kh,Xv
+Xv,Xv,Xv,Xv,Xv,Xv,Xv,Xv,Xv,Xv,Xv,Xv"
+[side]
+type=Guard
+gold=100
+recruit=Guard
+[filter_recall]
+id=first
+[/filter_recall]
+[unit]
+type=Guard
+canrecruit=yes
+x,y=5,1
+extra_recruit=Archer
+[/unit]
+[unit]
+type=Guard
+canrecruit=yes
+x,y=7,1
+[/unit]
+[unit]
+type=Guard
+placement=recall
+id=first
+[/unit]
+[unit]
+type=Guard
+placement=recall
+id=second
+[/unit]
+[/side]
+[side]
+type=Guard
+[/side]
+[/scenario]"#).unwrap();
+        let mut session = rustnoth_gui::session::Session::new(bundle.start(4, |_| unreachable!()).unwrap());
+        let at = |x| Hex { x, y: 0 };
+        let recruit = |x| Action::Recruit { unit_type: "Guard".into(), to: at(x) };
+        let recall = |id: &str| Action::Recall { unit_id: id.into(), to: at(1) };
+        assert!(session.legal_actions().contains(&Action::Recruit { unit_type: "Archer".into(), to: at(1) }));
+        assert!(session.legal_actions().contains(&recall("second")));
+        let mut commands = Vec::new();
+        let offers = context_castle_commands(&mut commands, at(2), &session).unwrap();
+        assert_eq!(commands, [Command::RecruitAt(at(1)), Command::RecallAt(at(1))]);
+        assert_eq!(offers, [recruit(1), recall("first")]);
+        assert!(session.leader_recruitment(at(9)).is_none());
+        session.whiteboard.active = true;
+        for x in [1, 3, 0] {
+            assert_eq!(session.leader_recruitment(at(2)).unwrap().0, at(x));
+            assert!(session.plan_recruit(recruit(x)));
+        }
+        commands.clear();
+        assert!(context_castle_commands(&mut commands, at(2), &session).is_none());
+        assert!(commands.is_empty());
+        assert_eq!(session.leader_recruitment(at(6)).unwrap().0, at(7));
     }
 
     #[test]

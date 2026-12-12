@@ -542,9 +542,10 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             map_menus::described_unit(hovered, selection.unit(), |at| view.units.iter().any(|u| u.position == at))
         });
         let terrain_command = session.observation().and_then(|view| map_menus::terrain_command(hovered, &view.tiles));
+        let mut leader_offers = None;
         if menu.is_none() {
             if let Some(target) = hovered {
-                map_menus::castle_commands(&mut commands, target, session.castle_actions());
+                leader_offers = map_menus::context_castle_commands(&mut commands, target, &session);
                 for (index, _, label, image) in session.scenario_menu(target) {
                     top_art.prepare_scenario(index, label, image, &data.assets, &data.wesnoth_root,
                         &mut locale, art.font.as_ref());
@@ -742,15 +743,16 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                     else { "There are no troops available to recall.\n(You must have veteran survivors from a previous scenario.)" }).to_owned());
             }
             Some(cmd @ (map_menus::Command::Recruit | map_menus::Command::RecruitAt(_) | map_menus::Command::Recall | map_menus::Command::RecallAt(_))) => {
-                let target = match cmd {
-                    map_menus::Command::RecruitAt(hex) | map_menus::Command::RecallAt(hex) => Some(hex),
-                    _ => map_menus::destination(cmd, session.castle_actions(),
-                        if keyboard_order { hovered.or(selection.unit()) } else { selection.unit() }),
+                let (target, actions) = match cmd {
+                    map_menus::Command::RecruitAt(hex) | map_menus::Command::RecallAt(hex) =>
+                        (Some(hex), leader_offers.as_deref().unwrap_or(session.legal_actions())),
+                    _ => (map_menus::destination(cmd, session.castle_actions(),
+                        if keyboard_order { hovered.or(selection.unit()) } else { selection.unit() }), session.legal_actions()),
                 };
                 if let Some(view) = session.observation()
                     && let Some(hex) = target {
                     selection.clear();
-                    let mut options = options_at(&selection,hex,view,session.legal_actions(),&data.assets,|id| session.recall_info(id));
+                    let mut options = options_at(&selection,hex,view,actions,&data.assets,|id| session.recall_info(id));
                     options.retain(|option| matches!((cmd,&option.action),
                         (map_menus::Command::Recruit | map_menus::Command::RecruitAt(_),Action::Recruit{..}) |
                         (map_menus::Command::Recall | map_menus::Command::RecallAt(_),Action::Recall{..})));
