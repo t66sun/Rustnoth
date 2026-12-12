@@ -545,6 +545,11 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         if menu.is_none() {
             if let Some(target) = hovered {
                 map_menus::castle_commands(&mut commands, target, session.legal_actions());
+                if battle_console::debug_enabled() && !session.legal_actions().is_empty()
+                    && session.observation().is_some_and(|view| view.tiles.iter().any(|t| t.position == target && t.visible))
+                {
+                    commands.push(map_menus::Command::ChangeSide(target));
+                }
                 for (index, _, label, image) in session.scenario_menu(target) {
                     top_art.prepare_scenario(index, label, image, &data.assets, &data.wesnoth_root,
                         &mut locale, art.font.as_ref());
@@ -664,6 +669,12 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         });
         let mut planned_action = None;
         match board_command {
+            Some(map_menus::Command::ChangeSide(at)) => {
+                if session.debug_change_side(at)? {
+                    selection.clear();
+                    if let Some(view) = session.observation() { art.load(view, &data.assets, &session); }
+                }
+            }
             Some(map_menus::Command::Scenario(index, at)) => {
                 if let Some((_, id, _, _)) = session.scenario_menu(at).into_iter().find(|row| row.0 == index) {
                     let id = id.to_owned();
