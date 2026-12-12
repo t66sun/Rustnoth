@@ -38,10 +38,16 @@ impl FixedMatch<'_> {
 
     /// Which own units still count for a yellow/green end-turn prompt in this view.
     /// Native unit_can_move counts adjacent affordable terrain even when occupied.
-    pub fn has_unused_unit(&self, view: &crate::observation::Observation, unmoved_only: bool) -> bool {
+    pub fn has_unused_unit(
+        &self,
+        view: &crate::observation::Observation,
+        unmoved_only: bool,
+        has_plan: impl Fn(Hex) -> bool,
+    ) -> bool {
         let tiles: std::collections::BTreeMap<_, _> = view.tiles.iter()
             .map(|tile| (tile.position, tile.terrain.as_str())).collect();
         view.units.iter().filter(|u| u.side == view.side).any(|observed| {
+            if has_plan(observed.position) { return false; }
             let Some(unit) = self.scenario.board.unit_at(observed.position) else { return false };
             let moves = unit.movement_left();
             if (moves == 0 && unit.attacks_left() == 0) || (unmoved_only && moves != unit.max_movement()) {
