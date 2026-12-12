@@ -164,12 +164,17 @@ impl Whiteboard {
     pub fn reorder(&mut self, at: Option<Hex>, earlier: bool) {
         let Some(index) = self.hovered_index(at) else { return };
         let next = if earlier { index.saturating_sub(1) } else { (index+1).min(self.orders.len()-1) };
-        self.orders.swap(index, next);
+        if self.can_swap_placement(index.min(next), index.max(next)) {
+            self.orders.swap(index, next);
+        }
     }
 
     pub fn take_action(&mut self, selected: Option<Hex>, hovered: Option<Hex>) -> Option<Execution> {
         if self.is_empty() { return None; }
         let index = self.target(selected, hovered).unwrap_or(0);
+        if self.orders[index].movement().is_some_and(|plan| self.leader_needed(plan.from)) {
+            return None;
+        }
         Some(self.orders.remove(index).execute())
     }
 

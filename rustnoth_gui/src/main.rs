@@ -1024,6 +1024,15 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             followup_advancement = order.advancement;
             requested = Some(order.action);
         }
+        if let Some(Action::Move { from, .. }) = &requested && session.whiteboard.leader_needed(*from) {
+            requested = None;
+            after_walk = None;
+            menu = None;
+            session.whiteboard.stop_batch();
+            denial_message = Some(locale.game(
+                "You cannot move your leader away from the keep with some planned recruits or recalls left."
+            ).to_owned());
+        }
         if let Some(action) = requested {
             let visible_before = if frame_trace::enabled() && matches!(action, Action::Move { .. }) {
                 session.observation().map(frame_trace::visible_tiles)

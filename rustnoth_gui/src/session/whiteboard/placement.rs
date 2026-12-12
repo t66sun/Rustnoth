@@ -6,6 +6,7 @@ pub struct PlannedPlacement {
     pub unit_type: String,
     pub cost: i64,
     unit_id: Option<String>,
+    leaders: Vec<Hex>,
 }
 
 impl PlannedPlacement {
@@ -17,6 +18,7 @@ impl PlannedPlacement {
     }
 
     pub(super) fn affordable(&mut self, game: &FixedMatch<'_>, reserved: i64) -> bool {
+        self.leaders = game.placement_leaders(&self.action());
         if let Some(id) = &self.unit_id {
             let Some(veteran) = game.planned_recall(id, reserved) else { return false };
             self.cost = i64::from(veteran.cost);
@@ -26,9 +28,34 @@ impl PlannedPlacement {
             game.planned_recruit_cost(&self.unit_type, reserved).is_some()
         }
     }
+
+    fn supported(&self, preceding: &[PlannedAction], leaving: Option<Hex>) -> bool {
+        self.leaders.iter().any(|&leader| Some(leader) != leaving
+            && !preceding.iter().filter_map(PlannedAction::movement).any(|plan| plan.from == leader))
+    }
 }
 
 impl Whiteboard {
+    /// The leader may move after the recruit or recall has executed.
+    pub fn leader_needed(&self, from: Hex) -> bool {
+        self.orders.iter().enumerate().any(|(index, order)| {
+            matches!(order, PlannedAction::Placement(plan) if plan.leaders.contains(&from)
+                && !plan.supported(&self.orders[..index], Some(from)))
+        })
+    }
+
+    pub(super) fn can_swap_placement(&self, first: usize, second: usize) -> bool {
+        let (PlannedAction::Placement(plan), Some(movement)) =
+            (&self.orders[first], self.orders[second].movement()) else { return true };
+        plan.supported(&self.orders[..first], Some(movement.from))
+    }
+
+    fn queue_placement(&mut self, plan: PlannedPlacement) -> bool {
+        if !plan.supported(&self.orders, None) { return false; }
+        self.store(PlannedAction::Placement(plan));
+        true
+    }
+
     pub fn placements(&self) -> impl Iterator<Item = &PlannedPlacement> {
         self.orders.iter().filter_map(|order| match order {
             PlannedAction::Placement(plan) => Some(plan),
@@ -74,12 +101,12 @@ impl Session<'_> {
         if !self.whiteboard.active || !self.castle_actions().any(|option| *option == action) {
             return false;
         }
+        let leaders = self.game.placement_leaders(&action);
         let Action::Recruit { to, unit_type } = action else { return false };
         let Some(cost) = self.game.planned_recruit_cost(&unit_type, self.whiteboard.reserved_gold()) else {
             return false;
         };
-        self.whiteboard.store(PlannedAction::Placement(PlannedPlacement { to, unit_type, cost, unit_id: None }));
-        true
+        self.whiteboard.queue_placement(PlannedPlacement { to, unit_type, cost, unit_id: None, leaders })
     }
 
     /// The future recall list omits planned veterans without changing the real roster.
@@ -100,12 +127,14 @@ impl Session<'_> {
         if !self.whiteboard.active {
             return Ok(Some(Action::Recall { unit_id, to }));
         }
-        self.whiteboard.store(PlannedAction::Placement(PlannedPlacement {
+        let leaders = self.game.placement_leaders(&Action::Recall { unit_id: unit_id.clone(), to });
+        self.whiteboard.queue_placement(PlannedPlacement {
             to,
             unit_type: veteran.type_id.to_owned(),
             cost: i64::from(veteran.cost),
             unit_id: Some(unit_id),
-        }));
+            leaders,
+        });
         Ok(None)
     }
 }
@@ -117,7 +146,11 @@ mod tests {
     use engine_lite::scenario_bundle::Bundle;
 
     fn castle() -> Bundle {
-        Bundle::parse(br#"
+        castle_with("")
+    }
+
+    fn castle_with(extra: &str) -> Bundle {
+        let source = format!(r#"
 [terrain_type]
 id=keep
 string=Kh
@@ -143,13 +176,14 @@ recruit_onto=yes
 [/units]
 [scenario]
     map_data="Xv,Xv,Xv,Xv,Xv,Xv,Xv,Xv
-Xv,1 Kh,Ch,Ch,Ch,Ch,2 Kh,Xv
+Xv,1 Kh,Ch,Ch,Ch,Kh,2 Kh,Xv
 Xv,Xv,Xv,Xv,Xv,Xv,Xv,Xv"
     [side]
         type=Guard
         gold=28
         recruit=Guard
         recall_cost=18
+        {extra}
         [unit]
             placement=recall
             id=first
@@ -166,11 +200,57 @@ Xv,Xv,Xv,Xv,Xv,Xv,Xv,Xv"
     [side]
         type=Guard
     [/side]
-[/scenario]"#).unwrap()
+[/scenario]"#);
+        Bundle::parse(source.as_bytes()).unwrap()
     }
 
     fn recruit(to: Hex) -> Action {
         Action::Recruit { to, unit_type: "Guard".into() }
+    }
+
+    #[test]
+    fn the_only_leader_must_wait_for_recruits_and_recalls_before_leaving() {
+        let bundle = castle();
+        let mut session = Session::new(bundle.start(7, |_| unreachable!()).unwrap());
+        let at = |x| Hex { x, y: 0 };
+        session.whiteboard.active = true;
+        assert!(session.plan_recruit(recruit(at(2))));
+        assert_eq!(session.request_recall("first".into(), at(3)), Ok(None));
+        assert!(session.plan_move(at(0), at(1)));
+        session.whiteboard.reorder(Some(at(1)), true);
+        assert!(session.whiteboard.take_action(None, Some(at(1))).is_none());
+        assert_eq!(session.whiteboard.numbering().collect::<Vec<_>>(),
+            [(1, at(2)), (2, at(3)), (3, at(1))]);
+        session.whiteboard.active = false;
+        assert!(session.whiteboard.leader_needed(at(0)));
+        assert!(!session.whiteboard.leader_needed(at(1)));
+        session.whiteboard.start_batch(AfterMoves::Stop);
+        for target in [at(2), at(3)] {
+            let order = session.whiteboard.next_batch_action().unwrap().action;
+            assert!(matches!(&order, Action::Recruit { to, .. } | Action::Recall { to, .. } if *to == target));
+            session.apply(order).unwrap();
+            assert_eq!(session.whiteboard.leader_needed(at(0)), target == at(2));
+        }
+        let movement = session.whiteboard.next_batch_action().unwrap().action;
+        assert_eq!(movement, Action::Move { from: at(0), to: at(1) });
+        session.apply(movement).unwrap();
+    }
+
+    #[test]
+    fn a_second_leader_on_the_same_castle_can_cover_a_planned_recruit() {
+        let bundle = castle_with("[unit]\nid=backup\ncanrecruit=yes\ntype=Guard\nx,y=5,1\n[/unit]");
+        let mut session = Session::new(bundle.start(7, |_| unreachable!()).unwrap());
+        let at = |x| Hex { x, y: 0 };
+        session.whiteboard.active = true;
+        assert!(session.plan_recruit(recruit(at(2))));
+        assert!(!session.whiteboard.leader_needed(at(0)));
+        assert!(!session.whiteboard.leader_needed(at(4)));
+        session.whiteboard.active = false;
+        session.apply(Action::Move { from: at(0), to: at(1) }).unwrap();
+        assert!(session.whiteboard.leader_needed(at(4)));
+        assert_eq!(session.whiteboard.reserved_gold(), 14);
+        session.whiteboard.delete(None, Some(at(2)));
+        assert!(!session.whiteboard.leader_needed(at(4)));
     }
 
     #[test]
