@@ -895,8 +895,7 @@ fn draw_board(view: &Observation, layout: &BoardLayout, art: &mut BoardArt, move
             sprite.draw(rect, Color::new(1.,1.,1.,0.5), false);
         }
     }
-    let routes = || plans.moves().map(|plan| &plan.route)
-        .chain(movement.route.filter(|route| plans.active && route.turn_ends.len() > 1));
+    let routes = || plans.ghost_routes(movement.route);
     for route in routes() {
         let source = plans.source_of(route.steps[0].0);
         let Some(unit) = view.units.iter().find(|u| u.position == source && u.side == view.side) else { continue };

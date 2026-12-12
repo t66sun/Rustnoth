@@ -1,4 +1,4 @@
-use super::{Action, FixedMatch, Hex, PlannedAction, PlannedMove, Turn, Whiteboard};
+use super::{Action, FixedMatch, Hex, MovePreview, PlannedAction, PlannedMove, Turn, Whiteboard};
 
 #[cfg(test)]
 mod tests;
@@ -61,6 +61,11 @@ impl PlannedAction {
 }
 
 impl Whiteboard {
+    /// Queued destinations stay visible. Hovering adds a temporary ghost only while planning.
+    pub fn ghost_routes<'a>(&'a self, hovered: Option<&'a MovePreview>) -> impl Iterator<Item = &'a MovePreview> {
+        self.moves().map(|plan| &plan.route).chain(hovered.filter(|_| self.active))
+    }
+
     pub fn has_ready(&self) -> bool {
         self.orders.iter().any(PlannedAction::ready)
     }
