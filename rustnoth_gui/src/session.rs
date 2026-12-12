@@ -187,6 +187,13 @@ impl<'rules> Session<'rules> {
         self.game.statistics(self.observation()?.side)
     }
 
+    pub fn prior_statistics<'a>(&self, route: &'a engine_lite::fixed_match::carryover::CampaignCarryover)
+        -> Vec<(&'a str, &'a engine_lite::fixed_match::statistics::SideStatistics)>
+    {
+        let Some(view) = self.observation() else { return Vec::new() };
+        self.game.prior_statistics(route, view.side)
+    }
+
     pub fn history(&self) -> &[crate::save_replay::Event] { &self.history }
 
     pub fn has_unused_unit(&self, unmoved_only: bool) -> bool {

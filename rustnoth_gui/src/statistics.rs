@@ -1,11 +1,11 @@
 //! Current-side statistics from the original statistics_dialog.cfg.
+mod tooltip;
 use crate::{
     BoardData, dialog::{self, Backdrop}, render::{self, BoardArt, Label},
     title_screen::{self, ButtonBacking, button_canvas, locale::Locale},
 };
 use engine_lite::fixed_match::statistics::{CombatCounts, SideStatistics};
 use macroquad::prelude::*;
-use rustnoth_gui::session::Players;
 use std::{error::Error, path::Path};
 
 const GOLD: [u8; 3] = [186, 172, 125];
@@ -17,6 +17,10 @@ fn actual_and_expected(actual: i64, hundredths: i64) -> String {
     let difference = actual as f64 - expected;
     let sign = if difference < 0. { "−" } else { "+" };
     format!("{:+.0}% ({expected} {sign} {:.0})", (difference * 100. / expected).round(), difference.abs().round())
+}
+
+fn probability(percentile: f64) -> String {
+    if percentile > 0.9995 { "100".into() } else { format!("{:.1}", percentile * 100.) }
 }
 
 fn hit_result(counts: &CombatCounts) -> (String, String) {
@@ -35,8 +39,7 @@ fn hit_result(counts: &CombatCounts) -> (String, String) {
         }
     }
     let percentile = dist[..hits as usize].iter().sum::<f64>() + 0.5 * dist[hits as usize];
-    let score = if percentile > 0.9995 { "100".into() } else { format!("{:.1}", percentile * 100.) };
-    (result, score)
+    (result, probability(percentile))
 }
 
 fn row(rect: Rect, selected: bool, selection: Option<&Texture2D>) {
@@ -49,7 +52,8 @@ fn row(rect: Rect, selected: bool, selection: Option<&Texture2D>) {
     }
 }
 
-pub(super) async fn show(data: &BoardData, stats: &SideStatistics, side: usize, players: Players,
+pub(super) async fn show<'a>(data: &'a BoardData, current: &'a SideStatistics, side: usize,
+    mut levels: Vec<(&'a str, &'a SideStatistics)>,
     locale: &mut Locale, art: &BoardArt) -> Result<(), Box<dyn Error>> {
     let root = &data.wesnoth_root;
     let font = art.font.as_ref();
@@ -61,9 +65,26 @@ pub(super) async fn show(data: &BoardData, stats: &SideStatistics, side: usize, 
     let mut heading = locale.ui("Statistics").to_owned();
     if !side_name.is_empty() { heading.push_str(&format!(" ({side_name})")); }
     let heading = label(&heading, 22, GOLD);
-    let scenario = [locale.ui("All Scenarios"), &data.title].map(|s| label(s,15,GOLD));
-    let has_selector = players != Players::Campaign;
+    levels.push((&data.title, current));
+    let total = SideStatistics::total(levels.iter().map(|&(_, stats)| stats));
+    let scenario: Vec<_> = std::iter::once(label(locale.ui("All Scenarios"),15,GOLD))
+        .chain(levels.iter().map(|(name,_)| label(name,15,GOLD))).collect();
     let close = label(locale.ui("Close"),16,GOLD);
+    let capture = Backdrop::capture(FilterMode::Nearest);
+    let mut period = levels.len();
+    let mut cursor = [0usize; 3];
+    let mut group = 0;
+    let background = render::load_texture(&root.join("images/dialogs/opaque-background.png"),None);
+    let selected = render::load_texture(&root.join("images/dialogs/selection-background.png"),None);
+    let gold = data.assets.resolve_image(Path::new("themes/gold.png")).and_then(|p| render::load_texture(&p,None));
+    let dropdown_art = ["button_dropdown.png","button_dropdown-pressed.png"].map(|name|
+        render::load_texture(&root.join("images/buttons/button_dropdown").join(name),None));
+    let arrows = ["short_arrow_ornate_left_25.png","short_arrow_ornate_left_25-active.png","short_arrow_ornate_left_25-pressed.png"]
+        .map(|name| render::load_texture(&root.join("images/icons/arrows").join(name),None));
+    let buttons = ButtonBacking::load(root)?;
+    'selection: loop {
+    let stats = if period == 0 { &total } else { levels[period-1].1 };
+    let this_turn = period == levels.len();
     let kinds = [&stats.recruits, &stats.recalls, &stats.advancements, &stats.losses, &stats.kills];
     let names = ["stats^Recruits", "Recalls", "Advancements", "Losses", "Kills"]
         .map(|s| label(locale.ui(s).trim_start_matches("stats^"),17,TEXT));
@@ -94,20 +115,11 @@ pub(super) async fn show(data: &BoardData, stats: &SideStatistics, side: usize, 
         [label(&actual_and_expected(s.damage,(s.expected_damage+5)/10*10),15,TEXT),
             label(&hits,15,TEXT), label(&score,15,color)]
     }));
-    let background = render::load_texture(&root.join("images/dialogs/opaque-background.png"),None);
-    let selected = render::load_texture(&root.join("images/dialogs/selection-background.png"),None);
-    let gold = data.assets.resolve_image(Path::new("themes/gold.png")).and_then(|p| render::load_texture(&p,None));
-    let dropdown_art = ["button_dropdown.png","button_dropdown-pressed.png"].map(|name|
-        render::load_texture(&root.join("images/buttons/button_dropdown").join(name),None));
-    let arrows = ["short_arrow_ornate_left_25.png","short_arrow_ornate_left_25-active.png","short_arrow_ornate_left_25-pressed.png"]
-        .map(|name| render::load_texture(&root.join("images/icons/arrows").join(name),None));
-    let buttons = ButtonBacking::load(root)?;
-    let capture = Backdrop::capture(FilterMode::Nearest);
-    let mut cursor = [0usize; 3];
-    let mut group = 0;
-    let mut period = 1;
     let mut choosing = false;
+    let mut highlighted = period;
+    let mut first = period.saturating_sub(11);
     let mut detail_first = 0usize;
+    let mut tooltip = tooltip::Hover::default();
     let first_col = names.iter().map(|l| l.size.x+10.).fold(118.,f32::max);
     let stat_col = combat.iter().flatten().map(|cells| cells[0].size.x.max(cells[1].size.x+cells[2].size.x+15.)+10.).fold(127.,f32::max);
     let list_width = first_col + 2.*stat_col - 4.;
@@ -139,12 +151,12 @@ pub(super) async fn show(data: &BoardData, stats: &SideStatistics, side: usize, 
         let scenario_width = scenario.iter().map(|l| l.size.x).fold(150.,f32::max)+30.;
         let scenario_x = width-18.-scenario_width;
         let dropdown = rect(scenario_x,14.,scenario_width,30.);
-        let hovered = has_selector && dropdown.contains(mouse);
+        let hovered = dropdown.contains(mouse);
         let pressed = hovered && is_mouse_button_down(MouseButton::Left);
         let state = if pressed { button_canvas::State::Pressed } else if hovered { button_canvas::State::Focused } else { button_canvas::State::Enabled };
         if let Some(bg) = &dropdown_art[usize::from(hovered && !pressed)] { button_canvas::draw(dropdown,bg,state); }
         draw(&scenario[period],scenario_x+7.,29.);
-        if has_selector && let Some(arrow) = &arrows[usize::from(hovered)+usize::from(pressed)] {
+        if let Some(arrow) = &arrows[usize::from(hovered)+usize::from(pressed)] {
             draw_texture_ex(arrow,dropdown.right()-25.,dropdown.y+2.,WHITE,DrawTextureParams {
                 dest_size:Some(vec2(25.,25.)), rotation:-std::f32::consts::FRAC_PI_2, ..Default::default()
             });
@@ -163,7 +175,7 @@ pub(super) async fn show(data: &BoardData, stats: &SideStatistics, side: usize, 
             if pick && r.contains(mouse) { cursor[0]=i; group=0; detail_first=0; }
         }
         let detail_rect=rect(list_width+20.,54.,extra,155.);
-        if detail_rect.contains(mouse) {
+        if !choosing && detail_rect.contains(mouse) {
             let wheel=mouse_wheel().1;
             if wheel<0. { detail_first=(detail_first+1).min(detail.len().saturating_sub(2)); }
             if wheel>0. { detail_first=detail_first.saturating_sub(1); }
@@ -174,20 +186,26 @@ pub(super) async fn show(data: &BoardData, stats: &SideStatistics, side: usize, 
             if let Some(im)=image { draw_texture_ex(im,pos.x+list_width+21.,pos.y+y,WHITE,DrawTextureParams {dest_size:Some(vec2(72.,72.)),..Default::default()}); }
             draw(name,list_width+95.,y+38.);
         }
+        let mut cell = None;
         for section in 0..2 {
             let y=233.+97.*section as f32;
             draw(&headers[section],20.,y);
             draw(&headers[2],20.+first_col,y);
-            if period==1 { draw(&headers[3],20.+first_col+stat_col,y); }
+            if this_turn { draw(&headers[3],20.+first_col+stat_col,y); }
             for direction in 0..2 {
                 let top=y+15.+29.*direction as f32;
                 let r=rect(15.,top,list_width,29.);
                 row(r,cursor[section+1]==direction,selected.as_ref());
                 draw(&directions[direction],20.,top+14.5);
-                for (time,table) in combat.iter().take(period+1).enumerate() {
+                for (time,table) in combat.iter().take(1 + usize::from(this_turn)).enumerate() {
                     let x=22.+first_col+time as f32*stat_col;
                     draw(&table[direction][section],x,top+14.5);
-                    if section==1 { let score=&table[direction][2]; draw(score,x+stat_col-10.-score.size.x,top+14.5); }
+                    let score = &table[direction][2];
+                    let bounds = rect(x, top + 5., stat_col - 10., 19.);
+                    if section == 1 { draw(score, x + bounds.w - score.size.x, top + 14.5); }
+                    if !choosing && bounds.contains(mouse) {
+                        cell = tooltip::Cell::at(section, time, direction, bounds.right() - mouse.x, score.size.x);
+                    }
                 }
                 if pick && r.contains(mouse) { cursor[section+1]=direction; group=section+1; }
             }
@@ -196,17 +214,29 @@ pub(super) async fn show(data: &BoardData, stats: &SideStatistics, side: usize, 
         button(close_rect);
         draw(&close,width-73.-close.size.x/2.,426.);
         if choosing {
-            for (i,s) in scenario.iter().enumerate() {
-                let r=rect(scenario_x,44.+i as f32*28.,scenario_width,28.);
+            let wheel = mouse_wheel().1;
+            if is_key_pressed(KeyCode::Up) || wheel > 0. { highlighted = highlighted.saturating_sub(1); }
+            if is_key_pressed(KeyCode::Down) || wheel < 0. { highlighted = (highlighted+1).min(levels.len()); }
+            first = first.clamp(highlighted.saturating_sub(11), highlighted);
+            let mut choice = is_key_pressed(KeyCode::Enter).then_some(highlighted);
+            for (i,s) in scenario.iter().enumerate().skip(first).take(12) {
+                let y = 44. + (i-first) as f32*28.;
+                let r=rect(scenario_x,y,scenario_width,28.);
                 draw_rectangle(r.x,r.y,r.w,r.h,Color::from_rgba(15,21,31,255));
-                row(r,i==period,selected.as_ref());
-                draw(s,scenario_x+7.,58.+i as f32*28.);
-                if click && r.contains(mouse) { period=i; }
+                row(r,i==highlighted,selected.as_ref());
+                draw(s,scenario_x+7.,y+14.);
+                if click && r.contains(mouse) { choice=Some(i); }
+            }
+            if let Some(index) = choice {
+                period = index;
+                set_default_camera();
+                continue 'selection;
             }
             if click || is_key_pressed(KeyCode::Escape) { choosing=false; }
-            if is_key_pressed(KeyCode::Down) || is_key_pressed(KeyCode::Up) { period=1-period; }
-            if is_key_pressed(KeyCode::Enter) { choosing=false; }
-        } else if has_selector && click && dropdown.contains(mouse) { choosing=true; }
+        } else if click && dropdown.contains(mouse) {
+            highlighted = period;
+            choosing = true;
+        }
         else {
             if is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::Enter) || click && close_rect.contains(mouse) {
                 set_default_camera();
@@ -215,8 +245,13 @@ pub(super) async fn show(data: &BoardData, stats: &SideStatistics, side: usize, 
             if is_key_pressed(KeyCode::Down) { cursor[group]=(cursor[group]+1).min(if group==0 {4} else {1}); detail_first=0; }
             if is_key_pressed(KeyCode::Up) { cursor[group]=cursor[group].saturating_sub(1); detail_first=0; }
         }
+        tooltip.draw(cell, mouse, canvas, font, |cell, width| {
+            Label::new(&cell.text(stats, locale), true, 15, TEXT, width, font,
+                #[cfg(windows)] renderer.as_ref())
+        });
         set_default_camera();
         next_frame().await;
+    }
     }
 }
 

@@ -208,7 +208,7 @@ mod tests {
             [unit]\nid=scout\ntype=Captain\nx,y=2,1\nhitpoints=3\nexperience=9\nrecall_cost=11\n[status]\npoisoned=yes\n[/status]\n[/unit]\n\
             [unit]\ntype=Captain\nplacement=recall\nexperience=2\n[/unit]\n[/side]\n[side]\nid=guards\ntype=Captain\ngold=1000\n[/side]\n\
             [event]\nname=side 1 turn end\n[endlevel]\nnext_scenario=third\ncarryover_percentage=40\ncarryover_add=yes\nbonus=no\n[result]\nside=1\nbonus=yes\ncarryover_percentage=50\n[/result]\n[/endlevel]\n[/event]\n[/scenario]\n\
-            [scenario]\nid=third\nname=The Harbor\nmap_file=river.map\n[side]\nid=guards\ntype=Captain\ngold=5\n[/side]\n[side]\nid=hero\nsave_id=scouts\ntype=Captain\ngold=20\n[/side]\n[event]\nname=prestart\n[gold]\nside=2\namount=2\n[/gold]\n[/event]\n[/scenario]").unwrap();
+            [scenario]\nid=third\nname=The Harbor\nmap_file=river.map\n[side]\nid=guards\ntype=Captain\ngold=5\n[/side]\n[side]\nid=hero\nsave_id=scouts\ntype=Captain\ncontroller=human\ngold=20\n[/side]\n[event]\nname=prestart\n[gold]\nside=2\namount=2\n[/gold]\n[/event]\n[/scenario]").unwrap();
         fs::write(maps.join("river.map"), "Xv,Xv,Xv,Xv,Xv\nXv,1 Gg,Vh,2 Gg,Xv\nXv,Xv,Xv,Xv,Xv").unwrap();
         let mut browser = Browser::load(&file, maps, b"[terrain_type]\nstring=Vh\ngives_income=yes\n[/terrain_type]\n[units]\n[/units]".to_vec(), root.clone(), 9).unwrap();
         browser.mode = Some(CombatMode::Predictable);
@@ -237,6 +237,12 @@ mod tests {
         assert_eq!(wml::parse(&successor.source).unwrap().attribute("rustnoth_interactive_rng"), Some("yes"));
         assert_eq!(successor.title, "The Harbor");
         let mut next = successor.scenario.start_campaign(successor.seed, |_| unreachable!(), Some(&mut route)).unwrap();
+        next.enable_statistics();
+        let saved = CampaignCarryover::from_replay_roster(&route.replay_roster()).unwrap();
+        assert!(next.prior_statistics(&saved, 1).is_empty());
+        let previous = next.prior_statistics(&saved, 2);
+        assert_eq!(previous.len(), 1);
+        assert_eq!(previous[0].0, "River Crossing");
         let snapshot = next.audit_snapshot();
         let hero = snapshot.units.iter().find(|u| u.side == 2).unwrap();
         assert_eq!((hero.experience, hero.hitpoints, hero.can_recruit), (13, 19, true));
