@@ -1,4 +1,5 @@
 //! Current-side statistics from the original statistics_dialog.cfg.
+mod tooltip;
 use crate::{
     BoardData, dialog::{self, Backdrop}, render::{self, BoardArt, Label},
     title_screen::{self, ButtonBacking, button_canvas, locale::Locale},
@@ -18,6 +19,10 @@ fn actual_and_expected(actual: i64, hundredths: i64) -> String {
     format!("{:+.0}% ({expected} {sign} {:.0})", (difference * 100. / expected).round(), difference.abs().round())
 }
 
+fn probability(percentile: f64) -> String {
+    if percentile > 0.9995 { "100".into() } else { format!("{:.1}", percentile * 100.) }
+}
+
 fn hit_result(counts: &CombatCounts) -> (String, String) {
     let hits: u32 = counts.chances.values().map(|(_, h)| h).sum();
     let expected = counts.chances.iter().map(|(&p, &(n, _))| i64::from(p) * i64::from(n)).sum();
@@ -34,8 +39,7 @@ fn hit_result(counts: &CombatCounts) -> (String, String) {
         }
     }
     let percentile = dist[..hits as usize].iter().sum::<f64>() + 0.5 * dist[hits as usize];
-    let score = if percentile > 0.9995 { "100".into() } else { format!("{:.1}", percentile * 100.) };
-    (result, score)
+    (result, probability(percentile))
 }
 
 fn row(rect: Rect, selected: bool, selection: Option<&Texture2D>) {
@@ -115,6 +119,7 @@ pub(super) async fn show<'a>(data: &'a BoardData, current: &'a SideStatistics, s
     let mut highlighted = period;
     let mut first = period.saturating_sub(11);
     let mut detail_first = 0usize;
+    let mut tooltip = tooltip::Hover::default();
     let first_col = names.iter().map(|l| l.size.x+10.).fold(118.,f32::max);
     let stat_col = combat.iter().flatten().map(|cells| cells[0].size.x.max(cells[1].size.x+cells[2].size.x+15.)+10.).fold(127.,f32::max);
     let list_width = first_col + 2.*stat_col - 4.;
@@ -181,6 +186,7 @@ pub(super) async fn show<'a>(data: &'a BoardData, current: &'a SideStatistics, s
             if let Some(im)=image { draw_texture_ex(im,pos.x+list_width+21.,pos.y+y,WHITE,DrawTextureParams {dest_size:Some(vec2(72.,72.)),..Default::default()}); }
             draw(name,list_width+95.,y+38.);
         }
+        let mut cell = None;
         for section in 0..2 {
             let y=233.+97.*section as f32;
             draw(&headers[section],20.,y);
@@ -194,7 +200,12 @@ pub(super) async fn show<'a>(data: &'a BoardData, current: &'a SideStatistics, s
                 for (time,table) in combat.iter().take(1 + usize::from(this_turn)).enumerate() {
                     let x=22.+first_col+time as f32*stat_col;
                     draw(&table[direction][section],x,top+14.5);
-                    if section==1 { let score=&table[direction][2]; draw(score,x+stat_col-10.-score.size.x,top+14.5); }
+                    let score = &table[direction][2];
+                    let bounds = rect(x, top + 5., stat_col - 10., 19.);
+                    if section == 1 { draw(score, x + bounds.w - score.size.x, top + 14.5); }
+                    if !choosing && bounds.contains(mouse) {
+                        cell = tooltip::Cell::at(section, time, direction, bounds.right() - mouse.x, score.size.x);
+                    }
                 }
                 if pick && r.contains(mouse) { cursor[section+1]=direction; group=section+1; }
             }
@@ -234,6 +245,10 @@ pub(super) async fn show<'a>(data: &'a BoardData, current: &'a SideStatistics, s
             if is_key_pressed(KeyCode::Down) { cursor[group]=(cursor[group]+1).min(if group==0 {4} else {1}); detail_first=0; }
             if is_key_pressed(KeyCode::Up) { cursor[group]=cursor[group].saturating_sub(1); detail_first=0; }
         }
+        tooltip.draw(cell, mouse, canvas, font, |cell, width| {
+            Label::new(&cell.text(stats, locale), true, 15, TEXT, width, font,
+                #[cfg(windows)] renderer.as_ref())
+        });
         set_default_camera();
         next_frame().await;
     }
