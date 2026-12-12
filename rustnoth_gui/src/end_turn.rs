@@ -44,8 +44,11 @@ impl Mode {
 }
 
 fn acted_this_turn(history: &[Event]) -> bool {
-    let last_action = history.iter().rev().find(|event| matches!(event, Event::Computer(_) | Event::Player(..)));
-    matches!(last_action, Some(Event::Player(action, ..)) if *action != Action::EndTurn)
+    history.iter().rev().find_map(|event| match event {
+        Event::Computer(_) | Event::Player(Action::EndTurn, ..) => Some(false),
+        Event::Player(..) | Event::OrderedMove { .. } => Some(true),
+        _ => None,
+    }).unwrap_or(false)
 }
 
 pub(super) fn side_overrides(config: &wml::Node) -> Vec<bool> {

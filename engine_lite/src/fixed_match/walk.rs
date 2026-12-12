@@ -1,6 +1,21 @@
 use super::{Action, FixedMatch, MatchError, MatchState};
 use crate::{hex::Hex, visibility::HexVisibility};
 
+/// A normal click can set a continuation. A whiteboard stop belongs to its plan,
+/// and a continuation keeps walking past further sightings on this route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveOrder {
+    Planned,
+    Continue,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InterruptedMove {
+    pub destination: Hex,
+    pub enemies: u64,
+    pub friends: u64,
+}
+
 pub struct VisibleWalk {
     pub side: usize,
     pub unit_type: String,
@@ -10,11 +25,29 @@ pub struct VisibleWalk {
 }
 
 pub(super) enum Trace<'a> {
-    Own(&'a mut Vec<Hex>),
+    Own(&'a mut Vec<Hex>, Option<MoveOrder>),
     Observer(usize, &'a mut Option<VisibleWalk>),
 }
 
 impl FixedMatch<'_> {
+    /// Only the current side can resume its own unit's interrupted order.
+    pub fn interrupted_move(&self, from: Hex) -> Option<InterruptedMove> {
+        let MatchState::Playing(turn) = self.state else { return None };
+        let unit = self.scenario.board.unit_at(from)?;
+        if unit.side != turn.side || unit.moves_left <= 0 { return None; }
+        let &(stopped_at, order) = self.interrupted_moves.get(&unit.serial)?;
+        (from == stopped_at).then_some(order)
+    }
+
+    pub fn move_with_order(&mut self, from: Hex, to: Hex, order: Option<MoveOrder>, trace: &mut Vec<Hex>)
+        -> Result<MatchState, MatchError> {
+        trace.clear();
+        if order == Some(MoveOrder::Continue) && self.interrupted_move(from).map(|m| m.destination) != Some(to) {
+            return Err(MatchError::ActionUnavailable);
+        }
+        self.step_with_choices(Action::Move { from, to }, None, None, None, Some(Trace::Own(trace, order)))
+    }
+
     pub fn move_for_viewer(&mut self, from: Hex, to: Hex, viewer: usize, walk: &mut Option<VisibleWalk>)
         -> Result<MatchState, MatchError> {
         if !(1..=self.scenario.sides.len()).contains(&viewer) { return Err(MatchError::ActionUnavailable); }
@@ -36,7 +69,9 @@ impl FixedMatch<'_> {
         let uses_vision = moving_side.fog || moving_side.shroud;
         let delayed = uses_vision && !moving_side.auto_shroud;
         let mut view = (uses_vision && !delayed).then(|| self.effective_vision(side));
-        let mut sighted = false;
+        let order = match &trace { Some(Trace::Own(_, order)) => *order, _ => None };
+        let mut sightings = InterruptedMove { destination: to, enemies: 0, friends: 0 };
+        let mut sighted_stop = false;
         let mut revealed_terrain = false;
 
         // Native movement checks the plotted path for hidden units before moving the scout.
@@ -68,11 +103,13 @@ impl FixedMatch<'_> {
             if let Some(view) = &mut view {
                 let sight = self.unit_sight(from, next, mover);
                 revealed_terrain |= sight.iter().any(|&at| view.visibility(at) != HexVisibility::Visible);
-                sighted |= sight.iter().any(|&hex| {
-                    view.at(hex) != Some(HexVisibility::Visible)
-                        && board.unit_at(hex).is_some_and(|unit| unit.side != side)
-                        && self.unit_visible_on_known_hex(side, hex)
-                });
+                for &hex in &sight {
+                    if view.at(hex) == Some(HexVisibility::Visible) { continue; }
+                    let Some(other) = board.unit_at(hex).filter(|u| u.side != side) else { continue };
+                    if !self.unit_visible_on_known_hex(side, hex) { continue; }
+                    if moving_side.is_enemy(&sides[other.side - 1]) { sightings.enemies += 1; }
+                    else { sightings.friends += 1; }
+                }
                 self.vision[side - 1].add_sight(sight.iter().copied());
                 view.add_sight(sight);
             }
@@ -80,9 +117,10 @@ impl FixedMatch<'_> {
                 moves_left = 0;
                 break;
             }
-            if sighted && position == next {
+            if order != Some(MoveOrder::Continue) && position == next && (sightings.enemies > 0 || sightings.friends > 0) {
                 let code = board.map().terrain_at(next).expect("route stays on the map");
                 if !self.rules.terrain.features(code).village || self.village_owners.get(&next) == Some(&side) {
+                    sighted_stop = position != to;
                     break;
                 }
             }
@@ -113,7 +151,8 @@ impl FixedMatch<'_> {
                 .filter(|&(a,b)| visible(a) && visible(b)).collect()
         } else { Vec::new() };
         let board = &mut self.scenario.board;
-        let reversible = position == to && !revealed_terrain && !sighted && discovered.is_empty();
+        let reversible = position == to && !revealed_terrain && discovered.is_empty();
+        self.interrupted_moves.remove(&mover_serial);
         board.finish_walk(from, position, moves_left, facing);
         for hex in discovered {
             board.uncover_unit(hex);
@@ -127,8 +166,11 @@ impl FixedMatch<'_> {
             self.fire_unit_event("moveto", position)?;
         }
         if let Some(unit) = self.scenario.board.unit_at(position).filter(|u| u.serial == mover_serial && u.side == side) {
+            if sighted_stop && order.is_none() && unit.moves_left > 0 {
+                self.interrupted_moves.insert(mover_serial, (position, sightings));
+            }
             match trace {
-                Some(Trace::Own(out)) => out.extend(travelled.iter().map(|&(hex, _)| hex)),
+                Some(Trace::Own(out, _)) => out.extend(travelled.iter().map(|&(hex, _)| hex)),
                 Some(Trace::Observer(viewer, out)) if !visible_edges.is_empty() => {
                     let destination_seen = self.effective_vision(viewer).at(position) == Some(HexVisibility::Visible)
                         && self.unit_visible_on_known_hex(viewer, position);
@@ -497,11 +539,37 @@ Xv,Xv,Xv,Xv,Xv,Xv,Xv,Xv,Xv,Xv"
             assert!(!game.observation_for(1).unwrap().units.iter().any(|u| u.position == enemy));
             game.step(Action::Move { from: START, to: GOAL }).unwrap();
             assert_eq!(game.scenario.board.unit_at(stop).unwrap().moves_left, remaining);
+            assert_eq!(game.interrupted_move(stop), Some(InterruptedMove { destination: GOAL, enemies: 1, friends: 0 }));
             assert!(game.observation_for(1).unwrap().units.iter().any(|u| u.position == enemy));
             assert!(game.village_owners.is_empty());
             game.step(Action::Move { from: stop, to: GOAL }).unwrap();
+            assert_eq!(game.interrupted_move(GOAL), None);
             assert_eq!(game.scenario.board.unit_at(GOAL).unwrap().moves_left, 3);
         }
+    }
+
+    #[test]
+    fn only_an_interrupted_order_can_be_continued_and_it_expires_with_the_turn() {
+        let bundle = sighting_lane("Gg", "");
+        let mut game = bundle.start(1, |_| unreachable!()).unwrap();
+        let stop = Hex { x: 2, y: 0 };
+        let mut trace = Vec::new();
+        assert_eq!(game.move_with_order(START, GOAL, Some(MoveOrder::Continue), &mut trace),
+            Err(MatchError::ActionUnavailable));
+        game.move_with_trace(START, GOAL, &mut trace).unwrap();
+        assert_eq!(trace.last(), Some(&stop));
+        assert_eq!(game.move_with_order(stop, STOP, Some(MoveOrder::Continue), &mut trace),
+            Err(MatchError::ActionUnavailable));
+        assert_eq!(game.interrupted_move(stop).unwrap().destination, GOAL);
+        game.step(Action::EndTurn).unwrap();
+        assert!(game.interrupted_move(stop).is_none());
+        game.step(Action::EndTurn).unwrap();
+        assert!(game.interrupted_move(stop).is_none());
+
+        let mut planned = bundle.start(1, |_| unreachable!()).unwrap();
+        planned.move_with_order(START, GOAL, Some(MoveOrder::Planned), &mut trace).unwrap();
+        assert_eq!(trace.last(), Some(&stop));
+        assert!(planned.interrupted_move(stop).is_none());
     }
 
     #[test]

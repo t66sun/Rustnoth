@@ -8,7 +8,7 @@ use std::{
 };
 
 use engine_lite::{
-    fixed_match::Action, hex::Hex, observation::Observation, scenario_bundle::Bundle,
+    fixed_match::{Action, walk::MoveOrder}, hex::Hex, observation::Observation, scenario_bundle::Bundle,
 };
 use macroquad::{Window, miniquad::conf::Conf, prelude::*};
 use rustnoth_gui::{assets::AssetCatalog, choices::options_at, layout::BoardLayout, selection::Selection, session::{Players, Session}};
@@ -543,7 +543,11 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             map_menus::described_unit(hovered, selection.unit(), |at| view.units.iter().any(|u| u.position == at))
         });
         let terrain_command = session.observation().and_then(|view| map_menus::terrain_command(hovered, &view.tiles));
+        let continuation = [hovered, selection.unit()].into_iter().flatten().find_map(|from| {
+            session.interrupted_move(from).map(|order| map_menus::Command::ContinueMove(from, order.destination))
+        });
         if menu.is_none() {
+            commands.extend(continuation);
             if let Some(target) = hovered {
                 map_menus::castle_commands(&mut commands, target, session.legal_actions());
                 if battle_console::debug_enabled() && !session.legal_actions().is_empty()
@@ -572,7 +576,9 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             commands.push(map_menus::Command::DelayShroud(delayed));
             if delayed { commands.push(map_menus::Command::UpdateShroud); }
         }
-        let can_open_context = session.observation().is_some() && hovered.is_some() && selection.unit().is_none() && teleport_from.is_none() && menu.is_none()
+        let resume_selected = selection.unit() == hovered && continuation.is_some();
+        let can_open_context = session.observation().is_some() && hovered.is_some() && (selection.unit().is_none() || resume_selected)
+            && teleport_from.is_none() && menu.is_none()
             && session.enemy_reach().is_none();
         let auto_objectives = !walking && session.has_objective_notice();
         if menu.is_none() && !session.has_computer_action() && let Some(view) = session.observation() {
@@ -954,6 +960,8 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         let mut selected_student = false;
         let mut requested = if planned_action.is_some() {
             None
+        } else if let Some(map_menus::Command::ContinueMove(from, to)) = board_command {
+            Some(Action::Move { from, to })
         } else if std::mem::take(&mut confirmed_end_turn) {
             Some(Action::EndTurn)
         } else if let Some(action) = confirmed_action.take() {
@@ -1065,7 +1073,15 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             } else { None };
             let weapon_hint = data.lesson.as_ref().and_then(|lesson| lesson.weapon_hint(&session, &action));
             let mut walk = Vec::new();
-            match session.apply_recording_walk(action, advancement, Some(&mut walk)) {
+            let continuing = matches!(board_command, Some(map_menus::Command::ContinueMove(..)));
+            let result = match action {
+                Action::Move { from, to } if continuing || executing_to.is_some() => {
+                    let order = if continuing { MoveOrder::Continue } else { MoveOrder::Planned };
+                    session.apply_ordered_move(from, to, order, &mut walk)
+                }
+                _ => session.apply_recording_walk(action, advancement, Some(&mut walk)),
+            };
+            match result {
                 Ok(_) => {
                     if executing_to.is_some() && (walk.last().copied() != executing_to
                         || session.dialogue().is_some() || session.has_objective_notice()) {
@@ -1084,7 +1100,10 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                     menu = None;
                     selection.clear();
                     if let Some(observation) = session.observation() {
-                        if let Some(position) = walk.last().copied().or(reselect) {
+                        if let Some(interrupted) = walk.last().and_then(|&at| session.interrupted_move(at)) {
+                            art.announce_interrupted_move(interrupted, &data.wesnoth_root, &locale);
+                        }
+                        if !continuing && let Some(position) = walk.last().copied().or(reselect) {
                             selection.select_own(position, observation);
                         }
                         art.load(observation, &data.assets, &session);
