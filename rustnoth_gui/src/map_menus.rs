@@ -303,6 +303,16 @@ pub(super) fn order_shortcut(commands: &[Command], pressed: impl Fn(KeyCode) -> 
     let shift = down(LeftShift) || down(RightShift);
     let command_mod = if cfg!(target_os = "macos") { cmd && !ctrl } else { ctrl && !cmd };
     let plain = !shift && !alt && !ctrl && !cmd;
+    if shift && !alt && !ctrl && !cmd {
+        let debug = commands.iter().copied().find(|command| match command {
+            Command::CreateUnit(_) => pressed(C),
+            Command::ChangeSide(_) => pressed(U),
+            Command::KillUnit(_) => pressed(K),
+            Command::TeleportUnit(_) => pressed(T),
+            _ => false,
+        });
+        if debug.is_some() { return debug; }
+    }
     let order = if pressed(M) && !shift && (!ctrl && !cmd || command_mod && !alt) {
         Command::Speak
     } else if !shift && alt && !ctrl && !cmd && pressed(C) {
@@ -676,6 +686,27 @@ mod tests {
         assert_eq!(described_unit(Some(hex), None, |_| false), None);
     }
 
+
+    #[test]
+    fn debug_unit_shortcuts_require_the_exact_chord_and_a_visible_menu_target() {
+        use Command::*;
+        use KeyCode::*;
+        let at = Hex { x: 3, y: 1 };
+        let debug = [CreateUnit(at), ChangeSide(at), KillUnit(at), TeleportUnit(at)];
+        let items = items(Group::Context, &debug);
+        let zoom_end = items.iter().position(|c| *c == ZoomDefault).unwrap();
+        assert_eq!(&items[zoom_end+1..], &debug);
+        for (key, command) in [C, U, K, T].into_iter().zip(debug) {
+            let order = |commands: &[Command], modifiers: &[KeyCode]| {
+                order_shortcut(commands, |k| k == key, |k| modifiers.contains(&k))
+            };
+            assert_eq!(order(&debug, &[LeftShift]), Some(command));
+            assert_eq!(order(&debug, &[RightShift]), Some(command));
+            assert_eq!(order(&debug, &[LeftShift, LeftControl]), None);
+            assert_eq!(order(&debug, &[]), None);
+            assert_eq!(order(&[], &[LeftShift]), None);
+        }
+    }
 
     #[test]
     fn planning_keys_match_the_available_whiteboard_orders_and_native_menu_order() {
