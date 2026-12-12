@@ -49,6 +49,7 @@ pub mod unit_report;
 pub mod status_table;
 pub mod statistics;
 mod debug;
+pub use debug::DebugUnit;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Action {
@@ -1067,7 +1068,7 @@ impl<'data> FixedMatch<'data> {
     }
 }
 
-fn supports_unit(unit_type: &UnitType) -> bool {
+pub(crate) fn supports_unit(unit_type: &UnitType) -> bool {
     unit_type.attacks.iter().all(WeaponProfile::supports_specials)
 }
 

@@ -550,6 +550,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                     && session.observation().is_some_and(|view| view.tiles.iter().any(|t| t.position == target && t.visible))
                 {
                     commands.push(map_menus::Command::ChangeSide(target));
+                    commands.push(map_menus::Command::CreateUnit(target));
                     commands.push(map_menus::Command::KillUnit(target));
                     commands.push(map_menus::Command::TeleportUnit(target));
                 }
@@ -679,6 +680,17 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 selection.clear();
                 teleport_from = Some(at).filter(|_| session.observation()
                     .is_some_and(|view| view.units.iter().any(|unit| unit.position == at)));
+            }
+            Some(map_menus::Command::CreateUnit(at)) => {
+                if let Some(view) = session.observation()
+                    && let Some(choice) = recruit_dialog::create(&data, view.side, &mut locale).await
+                    && session.debug_create(at, &choice)?
+                {
+                    selection.clear();
+                    if let Some(view) = session.observation() { art.load(view, &data.assets, &session); }
+                }
+                next_frame().await;
+                continue;
             }
             Some(command @ (map_menus::Command::ChangeSide(at) | map_menus::Command::KillUnit(at))) => {
                 let changed = if matches!(command, map_menus::Command::KillUnit(_)) {

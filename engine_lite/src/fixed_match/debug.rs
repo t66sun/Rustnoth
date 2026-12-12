@@ -1,6 +1,45 @@
 use super::{FixedMatch, Hex, MatchError, MatchState};
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DebugUnit {
+    pub type_id: String,
+    pub female: bool,
+    pub variation: String,
+}
+
 impl FixedMatch<'_> {
+    pub fn debug_create(&mut self, at: Hex, choice: &DebugUnit) -> Result<bool, MatchError> {
+        use crate::starting_units::{StartingRoll, authored_unit};
+        let MatchState::Playing(turn) = self.state else { return Ok(false) };
+        let Some(view) = self.observation_for(turn.side) else { return Ok(false) };
+        if !view.tiles.iter().any(|tile| tile.position == at && tile.visible) { return Ok(false); }
+        let board = &mut self.scenario.board;
+        if board.unit_at(at).is_some() && !view.units.iter().any(|unit| unit.position == at) {
+            return Ok(false);
+        }
+        let Some(kind) = board.unit_type(&choice.type_id) else { return Ok(false) };
+        if !super::supports_unit(kind) || !kind.allowed_genders().contains(&choice.female)
+            || !choice.variation.is_empty() && !kind.variation_ids().any(|id| id == choice.variation)
+        {
+            return Ok(false);
+        }
+        let mut cfg = crate::wml::Node::default();
+        cfg.set_literal("gender", if choice.female { "female" } else { "male" });
+        cfg.set_literal("variation", &choice.variation);
+        let unit = authored_unit(&cfg, turn.side, &choice.type_id, Some(at), false, false);
+        let roll = StartingRoll::read(&cfg, &unit);
+        board.remove_casualty(at);
+        board.place_event_unit(unit, &roll, &mut self.rng).map_err(MatchError::OpeningUnit)?;
+        self.commit_deferred_sight(turn.side);
+        self.fire_unit_event("unit_placed", at)?;
+        if self.scenario.board.unit_at(at).is_some() {
+            self.capture_village(turn.side, at)?;
+        }
+        self.update_side_sight(turn.side, false);
+        self.check_victory()?;
+        Ok(true)
+    }
+
     pub fn debug_teleport(&mut self, from: Hex, to: Hex) -> Result<bool, MatchError> {
         let MatchState::Playing(turn) = self.state else { return Ok(false) };
         let Some(view) = self.observation_for(turn.side) else { return Ok(false) };
