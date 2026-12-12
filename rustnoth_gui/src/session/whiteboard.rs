@@ -104,6 +104,7 @@ impl PlannedAction {
 #[derive(Default)]
 pub struct Whiteboard {
     pub active: bool,
+    inverted: bool,
     orders: Vec<PlannedAction>,
     turn: Option<Turn>,
     batch: Option<AfterMoves>,
@@ -113,6 +114,14 @@ pub struct Whiteboard {
 pub enum AfterMoves { Stop, EndTurn }
 
 impl Whiteboard {
+    /// Tab temporarily reverses the current mode without removing any orders.
+    pub fn invert_while_held(&mut self, pressed: bool, held: bool) {
+        if (pressed && !self.inverted) || (!held && self.inverted) {
+            self.active = !self.active;
+            self.inverted = !self.inverted;
+        }
+    }
+
     pub fn is_empty(&self) -> bool { self.orders.is_empty() }
 
     /// The attack indicator is numbered at the attacker's staging hex.
@@ -227,6 +236,21 @@ impl Session<'_> {
 mod tests {
     use super::*;
     use engine_lite::scenario_bundle::Bundle;
+
+    #[test]
+    fn holding_tab_temporarily_inverts_either_mode_once() {
+        let mut plans = Whiteboard::default();
+        for original in [false, true] {
+            plans.active = original;
+            plans.invert_while_held(true, true);
+            assert_ne!(plans.active, original);
+            plans.invert_while_held(true, true);
+            plans.invert_while_held(false, true);
+            assert_ne!(plans.active, original);
+            plans.invert_while_held(false, false);
+            assert_eq!(plans.active, original);
+        }
+    }
 
     #[test]
     fn planning_moves_stay_on_the_whiteboard_until_executed() {

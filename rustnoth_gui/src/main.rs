@@ -525,6 +525,9 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             commands.extend([map_menus::Command::ShowEnemyMoves, map_menus::Command::BestEnemyMoves]);
         }
         if !session.legal_actions().is_empty() {
+            let invert = is_key_pressed(KeyCode::Tab) && menu.is_none() && !walking
+                && !dialogue_open && !session.has_objective_notice() && after_walk.is_none();
+            session.whiteboard.invert_while_held(invert, is_key_down(KeyCode::Tab));
             commands.push(map_menus::Command::Planning(session.whiteboard.active));
             if !session.whiteboard.is_empty() {
                 commands.extend([map_menus::Command::ExecuteAllPlans, map_menus::Command::ExecutePlan,
