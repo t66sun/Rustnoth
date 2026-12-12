@@ -187,6 +187,31 @@ impl FixedMatch<'_> {
         (i64::from(veteran.cost) <= gold).then_some(veteran)
     }
 
+    /// Which of the playing side's leaders could carry out this castle order?
+    /// Only known castle connections and visible occupants can affect the answer.
+    pub fn placement_leaders(&self, action: &Action) -> Vec<Hex> {
+        use crate::visibility::HexVisibility;
+        let super::MatchState::Playing(turn) = self.state else { return Vec::new() };
+        let side = turn.side;
+        let board = &self.scenario.board;
+        let known = |at| matches!(self.visibility_at(side, at),
+            Some(HexVisibility::Visible | HexVisibility::Fogged));
+        let occupied = |at| board.unit_at(at).is_some_and(|unit| unit.side == side
+            || (self.visibility_at(side, at) == Some(HexVisibility::Visible)
+                && self.unit_visible_on_known_hex(side, at)));
+        board.units().filter_map(|(at, unit)| {
+            if unit.side != side || !unit.can_recruit { return None; }
+            let target = match action {
+                Action::Recruit { unit_type, to } if self.scenario.sides[side - 1].recruits.contains(unit_type)
+                    || unit.extra_recruits.contains(unit_type) => to,
+                Action::Recall { unit_id, to } if self.affordable_recalls(side)
+                    .any(|(veteran, id, _)| id == unit_id.as_str() && unit.can_recall_unit(veteran)) => to,
+                _ => return None,
+            };
+            self.leader_castle(at, known, occupied).contains(target).then_some(at)
+        }).collect()
+    }
+
     fn leader_castle(
         &self,
         leader: Hex,
@@ -536,6 +561,9 @@ Xv,Xv,Xv,Xv,Xv,Xv,Xv,Xv,Xv"
         let mut choices = Vec::new();
         game.extend_recruit_choices_in_view(1, &mut choices, |_| true, |_| true);
         assert_eq!(choices, [action("Bowman", right), action("Guard", left), action("Guard", right)]);
+        assert_eq!(game.placement_leaders(&action("Guard", left)), [Hex { x: 0, y: 0 }]);
+        assert_eq!(game.placement_leaders(&action("Guard", right)), [Hex { x: 3, y: 0 }]);
+        assert!(game.placement_leaders(&action("Bowman", left)).is_empty());
         assert_eq!(game.step(action("Bowman", left)), Err(MatchError::InvalidRecruit));
         assert_eq!(game.gold[0], 20);
         game.step(action("Bowman", right)).unwrap();
