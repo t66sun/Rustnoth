@@ -550,6 +550,14 @@ impl<'rules> Session<'rules> {
         Ok(true)
     }
 
+    pub fn debug_teleport(&mut self, from: Hex, to: Hex) -> Result<bool, MatchError> {
+        if self.computer_action.is_some() || self.dialogue().is_some() || !self.game.debug_teleport(from, to)? {
+            return Ok(false);
+        }
+        self.finish_debug(crate::save_replay::Event::DebugTeleport(from, to));
+        Ok(true)
+    }
+
     fn finish_debug(&mut self, event: crate::save_replay::Event) {
         self.history.push(event);
         self.redo = Default::default();

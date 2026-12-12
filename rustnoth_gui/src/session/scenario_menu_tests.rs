@@ -4,6 +4,24 @@ use engine_lite::{fixed_match::{Action, MatchError}, hex::Hex, scenario_bundle::
 const REVOLT: &str = "peasant_revolt_menu_option";
 
 #[test]
+fn debug_teleport_keeps_movement_and_does_not_replace_an_occupant() {
+    let map = format!("{MAP}[/scenario]").replace("fog=yes", "fog=no");
+    let bundle = Bundle::parse(map.as_bytes()).unwrap();
+    let start = || Session::new(bundle.start(3, |_| unreachable!()).unwrap());
+    let mut live = start();
+    let from = Hex { x: 0, y: 0 };
+    let to = Hex { x: 3, y: 0 };
+    assert!(!live.debug_teleport(from, Hex { x: 4, y: 0 }).unwrap());
+    assert!(live.history().is_empty());
+    assert!(live.debug_teleport(from, to).unwrap());
+    let moved = live.observation().unwrap().units.iter().find(|u| u.position == to).unwrap();
+    assert_eq!(moved.moves_left, Some(5));
+    let mut loaded = start();
+    crate::save_replay::Event::decode(&live.history()[0].encode()).unwrap().apply(&mut loaded).unwrap();
+    assert_eq!(loaded.observation(), live.observation());
+}
+
+#[test]
 fn debug_kill_fires_death_events_and_replays_only_for_visible_targets() {
     use crate::save_replay::Event;
     let map = format!("{MAP}[event]\nname=die\n[gold]\nside=1\namount=17\n[/gold]\n[/event]\n[/scenario]");

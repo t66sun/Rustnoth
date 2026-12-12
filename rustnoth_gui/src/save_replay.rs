@@ -14,6 +14,7 @@ pub enum Event {
     Rename(Hex, String),
     ChangeSide(Hex),
     DebugKill(Hex),
+    DebugTeleport(Hex, Hex),
     Player(Action, Option<String>, Option<u32>),
     Computer(Option<u32>),
     Dismiss,
@@ -44,6 +45,7 @@ impl Event {
             Self::Rename(position, name) if session.rename_unit(*position, name) => {}
             Self::ChangeSide(position) if session.debug_change_side(*position)? => {}
             Self::DebugKill(position) if session.debug_kill(*position)? => {}
+            Self::DebugTeleport(from, to) if session.debug_teleport(*from, *to)? => {}
             Self::Player(action, choice, seed) => {
                 session.apply_with_seed(action.clone(), choice.as_deref(), None, *seed)?;
             }
@@ -85,6 +87,11 @@ impl Event {
             Self::DebugKill(position) => {
                 at(&mut node, "x", "y", *position);
                 "debug_kill"
+            }
+            Self::DebugTeleport(from, to) => {
+                at(&mut node, "x", "y", *from);
+                at(&mut node, "to_x", "to_y", *to);
+                "debug_teleport"
             }
             Self::Computer(_) => "computer",
             Self::Dismiss => "dismiss_dialogue",
@@ -162,6 +169,7 @@ impl Event {
             "rename" => return Ok(Self::Rename(hex("x", "y")?, field("name")?.to_owned())),
             "change_side" => return Ok(Self::ChangeSide(hex("x", "y")?)),
             "debug_kill" => return Ok(Self::DebugKill(hex("x", "y")?)),
+            "debug_teleport" => return Ok(Self::DebugTeleport(hex("x", "y")?, hex("to_x", "to_y")?)),
             "computer" => return Ok(Self::Computer(seed)),
             "dismiss_dialogue" => return Ok(Self::Dismiss),
             "objectives_seen" => return Ok(Self::ObjectivesSeen),
