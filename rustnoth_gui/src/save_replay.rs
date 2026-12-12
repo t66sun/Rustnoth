@@ -13,6 +13,7 @@ pub enum Event {
     ScenarioMenu(Hex, String),
     Rename(Hex, String),
     ChangeSide(Hex),
+    DebugKill(Hex),
     Player(Action, Option<String>, Option<u32>),
     Computer(Option<u32>),
     Dismiss,
@@ -42,6 +43,7 @@ impl Event {
             Self::ScenarioMenu(at, id) => session.activate_scenario_menu(*at, id)?,
             Self::Rename(position, name) if session.rename_unit(*position, name) => {}
             Self::ChangeSide(position) if session.debug_change_side(*position)? => {}
+            Self::DebugKill(position) if session.debug_kill(*position)? => {}
             Self::Player(action, choice, seed) => {
                 session.apply_with_seed(action.clone(), choice.as_deref(), None, *seed)?;
             }
@@ -79,6 +81,10 @@ impl Event {
             Self::ChangeSide(position) => {
                 at(&mut node, "x", "y", *position);
                 "change_side"
+            }
+            Self::DebugKill(position) => {
+                at(&mut node, "x", "y", *position);
+                "debug_kill"
             }
             Self::Computer(_) => "computer",
             Self::Dismiss => "dismiss_dialogue",
@@ -155,6 +161,7 @@ impl Event {
             "scenario_menu" => return Ok(Self::ScenarioMenu(hex("x", "y")?, field("id")?.into())),
             "rename" => return Ok(Self::Rename(hex("x", "y")?, field("name")?.to_owned())),
             "change_side" => return Ok(Self::ChangeSide(hex("x", "y")?)),
+            "debug_kill" => return Ok(Self::DebugKill(hex("x", "y")?)),
             "computer" => return Ok(Self::Computer(seed)),
             "dismiss_dialogue" => return Ok(Self::Dismiss),
             "objectives_seen" => return Ok(Self::ObjectivesSeen),

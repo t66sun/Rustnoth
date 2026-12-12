@@ -549,6 +549,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                     && session.observation().is_some_and(|view| view.tiles.iter().any(|t| t.position == target && t.visible))
                 {
                     commands.push(map_menus::Command::ChangeSide(target));
+                    commands.push(map_menus::Command::KillUnit(target));
                 }
                 for (index, _, label, image) in session.scenario_menu(target) {
                     top_art.prepare_scenario(index, label, image, &data.assets, &data.wesnoth_root,
@@ -669,8 +670,13 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         });
         let mut planned_action = None;
         match board_command {
-            Some(map_menus::Command::ChangeSide(at)) => {
-                if session.debug_change_side(at)? {
+            Some(command @ (map_menus::Command::ChangeSide(at) | map_menus::Command::KillUnit(at))) => {
+                let changed = if matches!(command, map_menus::Command::KillUnit(_)) {
+                    session.debug_kill(at)?
+                } else {
+                    session.debug_change_side(at)?
+                };
+                if changed {
                     selection.clear();
                     if let Some(view) = session.observation() { art.load(view, &data.assets, &session); }
                 }
