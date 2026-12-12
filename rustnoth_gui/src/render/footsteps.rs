@@ -51,6 +51,7 @@ pub(super) struct Art {
     speeds: Vec<[[Option<Texture2D>; 3]; 2]>,
     teleports: [Option<Texture2D>; 2],
     attack: [[Option<Texture2D>; 6]; 2],
+    planned_attack: [[Option<Texture2D>; 6]; 2],
     marks: [Option<Texture2D>; 3],
     colors: Vec<Color>,
 }
@@ -93,11 +94,16 @@ impl Art {
             .filter_map(|c| u32::from_str_radix(c.trim(), 16).ok())
             .map(|rgb| Color::from_rgba((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255))
             .collect();
+        let indicators = |group: &str| ["src", "dst"].map(|end| {
+            ["n", "ne", "se", "s", "sw", "nw"].map(|dir| {
+                load_texture(&folder.join(format!("{group}/attack-indicator-{end}-{dir}.png")), None)
+            })
+        });
         Self {
             speeds,
             teleports,
-            attack: ["src", "dst"].map(|end| ["n", "ne", "se", "s", "sw", "nw"].map(|dir|
-                load_texture(&folder.join(format!("misc/attack-indicator-{end}-{dir}.png")), None))),
+            attack: indicators("misc"),
+            planned_attack: indicators("whiteboard"),
             marks,
             colors,
         }
@@ -142,10 +148,11 @@ impl Art {
         }
     }
 
-    pub(super) fn draw_attack(&self, layout: &BoardLayout, from: Hex, to: Hex, viewport: super::Viewport) {
+    pub(super) fn draw_attack(&self, layout: &BoardLayout, from: Hex, to: Hex, viewport: super::Viewport, planned: bool) {
         let Some(dir) = Direction::CLOCKWISE.iter().position(|&dir| from.direction_to(to) == Some(dir)) else { return };
         let size = layout.tile_size();
-        for (at, textures) in [from, to].into_iter().zip(&self.attack) {
+        let indicators = if planned { &self.planned_attack } else { &self.attack };
+        for (at, textures) in [from, to].into_iter().zip(indicators) {
             if let Some(image) = &textures[dir] {
                 let center = Vec2::from_array(layout.tile_origin(at)) + Vec2::splat(size / 2.0);
                 super::draw_centered(image, center, size, Some(viewport));

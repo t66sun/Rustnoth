@@ -525,7 +525,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         }
         if !session.legal_actions().is_empty() {
             commands.push(map_menus::Command::Planning(session.whiteboard.active));
-            if !session.whiteboard.moves().is_empty() {
+            if !session.whiteboard.is_empty() {
                 commands.extend([map_menus::Command::ExecuteAllPlans, map_menus::Command::ExecutePlan,
                     map_menus::Command::DeletePlan]);
             }
@@ -586,25 +586,27 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 | map_menus::Command::RecruitAt(_) | map_menus::Command::RecallAt(_)));
         }
         top_art.prepare(&commands, &locale, art.font.as_ref());
-        let mut top = if walking || dialogue_open || auto_objectives { map_menus::Response {handled:false,command:None} } else { top_menu.input(&commands, can_open_context, &top_art) };
-        let keyboard_order = !walking && !dialogue_open && !auto_objectives && !top.handled && menu.is_none();
+        // Finish the selected attack before accepting another order or ending a batch.
+        let accepting_orders = !walking && !dialogue_open && !auto_objectives && after_walk.is_none();
+        let mut top = if accepting_orders { top_menu.input(&commands, can_open_context, &top_art) } else { map_menus::Response {handled:false,command:None} };
+        let keyboard_order = accepting_orders && !top.handled && menu.is_none();
         if keyboard_order && let Some(command) = map_menus::order_shortcut(&commands, is_key_pressed, is_key_down) {
             top = map_menus::Response { handled: true, command: Some(command) };
         } else if keyboard_order && battle_console::shortcut(is_key_pressed, is_key_down, std::iter::from_fn(get_char_pressed)) {
             top = map_menus::Response { handled: true, command: Some(map_menus::Command::EnterCommand) };
         }
-        let show_objectives = auto_objectives || session.observation().is_some() && !walking && !dialogue_open
+        let show_objectives = auto_objectives || session.observation().is_some() && accepting_orders
             && (top.command == Some(map_menus::Command::Objectives) || !top.handled && render::objectives::hotkey());
         let unit_list = top.command == Some(map_menus::Command::UnitList)
-            || !walking && !dialogue_open && !show_objectives && !top.handled && commands.contains(&map_menus::Command::UnitList)
+            || accepting_orders && !show_objectives && !top.handled && commands.contains(&map_menus::Command::UnitList)
                 && is_key_pressed(KeyCode::U) && (is_key_down(KeyCode::LeftAlt) || is_key_down(KeyCode::RightAlt));
         let battle_dialog = match top.command {
             Some(map_menus::Command::Dialog(dialog)) => Some(dialog),
-            None if !walking && !dialogue_open && !top.handled && !show_objectives && !unit_list && menu.is_none() =>
+            None if accepting_orders && !top.handled && !show_objectives && !unit_list && menu.is_none() =>
                 battle_dialogs.shortcut(),
             _ => None,
         };
-        let modal_input = walking || dialogue_open || top.handled || show_objectives || unit_list || battle_dialog.is_some();
+        let modal_input = !accepting_orders || top.handled || show_objectives || unit_list || battle_dialog.is_some();
         let replay = top.command == Some(map_menus::Command::SaveReplay);
         let save = menu.is_none()
             && (replay || top.command == Some(map_menus::Command::Save) || !modal_input && save_dialog::save_pressed());
@@ -682,7 +684,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 planned_action = session.whiteboard.next_batch_action();
             }
             Some(map_menus::Command::ExecutePlan) => {
-                planned_action = session.whiteboard.take_move(selection.unit(), hovered);
+                planned_action = session.whiteboard.take_action(selection.unit(), hovered);
             }
             Some(map_menus::Command::DeletePlan) => {
                 session.whiteboard.delete(selection.unit(), hovered);
@@ -859,7 +861,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         };
         let hovered = selection.unit().zip(under_mouse)
             .filter(|_| !computer_acted && menu.is_none());
-        let allow_move_attack = !session.whiteboard.active && data.lesson.as_ref().is_none_or(tutorial::Lesson::permits_move_attack);
+        let allow_move_attack = data.lesson.as_ref().is_none_or(tutorial::Lesson::permits_move_attack);
         session.track_pointer(hovered, allow_move_attack);
         if planned_action.is_none() && !input_blocked && menu.is_none() && !computer_acted {
             planned_action = session.whiteboard.next_batch_action();
@@ -905,16 +907,20 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         let mut end_prompt = None;
         let mut attack_dialog = None;
         let mut selected_student = false;
-        let mut executing_to = match &planned_action { Some(Action::Move {to, ..}) => Some(*to), _ => None };
         let mut requested = if planned_action.is_some() {
-            planned_action
+            None
         } else if std::mem::take(&mut confirmed_end_turn) {
             Some(Action::EndTurn)
         } else if let Some(action) = confirmed_action.take() {
             Some(action)
         } else if !walking && let Some((preview, advancement)) = after_walk.take() {
             followup_advancement = advancement;
-            session.can_finish_attack(&preview).then_some(Action::Attack(preview.choice))
+            if session.can_finish_attack(&preview) {
+                Some(Action::Attack(preview.choice))
+            } else {
+                session.whiteboard.stop_batch();
+                None
+            }
         } else if !input_blocked && !computer_acted && show_end
             && (end_turn::modifier_down() && is_key_pressed(KeyCode::Space)
                 || (clicked && button.is_some_and(|bounds| bounds.contains(pointer))))
@@ -940,9 +946,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             selected_student = data.lesson.is_some() && selection.unit() == Some(position)
                 && observation.units.iter().any(|unit| unit.side == observation.side && unit.can_recruit && unit.position == position);
             let approach = session.hovered_attack().filter(|plan| plan.target == position);
-            menu = if session.whiteboard.active {
-                None
-            } else if let Some(plan) = approach {
+            menu = if let Some(plan) = approach {
                 let attacker = observation.units.iter().find(|unit| unit.position == plan.origin);
                 let options = plan.weapons.iter().map(|row| rustnoth_gui::choices::ActionOption {
                     label: attacker.and_then(|unit| data.assets.weapon_name(&unit.type_id, row.choice.weapon))
@@ -950,7 +954,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                     action: Action::Attack(row.choice),
                 }).collect();
                 menu::Menu::new(position, options, |_| session.advancement_choices(plan.origin))
-            } else if movement.is_some() {
+            } else if movement.is_some() || session.whiteboard.active {
                 None
             } else {
                 menu::Menu::new(
@@ -959,18 +963,18 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                     |from| session.advancement_choices(from),
                 )
             };
-            if session.whiteboard.active {
-                if let Some(Action::Move { from, to }) = movement && session.plan_move(from, to) {
-                    selection.clear();
-                }
-                None
-            } else if let Some(attack_menu) = menu.as_mut()
+            if let Some(attack_menu) = menu.as_mut()
                 && let Action::Attack(choice) = attack_menu.focused_action()
             {
                 let origin = approach.map_or(choice.from, |plan| plan.origin);
                 let previews = approach.map_or_else(|| session.attack_previews(choice.from, choice.to), |plan| plan.weapons.clone());
                 attack_dialog = render::attack_dialog::AttackDialog::new(observation, origin, previews, &data.assets, &mut art, &data.wesnoth_root);
                 if attack_dialog.is_none() { menu = None; }
+                None
+            } else if session.whiteboard.active {
+                if let Some(Action::Move { from, to }) = movement && session.plan_move(from, to) {
+                    selection.clear();
+                }
                 None
             } else {
                 movement
@@ -985,10 +989,17 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             && under_mouse == Some(selected) && let Some(lesson) = &mut data.lesson {
             lesson.selected(selected, &mut session);
         }
-        if requested == Some(Action::EndTurn) && !session.whiteboard.moves().is_empty() {
+        if requested == Some(Action::EndTurn) && !session.whiteboard.is_empty() {
             session.whiteboard.start_batch(rustnoth_gui::session::whiteboard::AfterMoves::EndTurn);
-            requested = session.whiteboard.next_batch_action();
-            if let Some(Action::Move {to, ..}) = &requested { executing_to = Some(*to); }
+            planned_action = session.whiteboard.next_batch_action();
+            requested = None;
+        }
+        let mut executing_to = None;
+        if let Some(order) = planned_action {
+            if let Action::Move { to, .. } = &order.action { executing_to = Some(*to); }
+            after_walk = order.after_walk;
+            followup_advancement = order.advancement;
+            requested = Some(order.action);
         }
         if let Some(action) = requested {
             let visible_before = if frame_trace::enabled() && matches!(action, Action::Move { .. }) {
@@ -1307,7 +1318,12 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         }
         if let Some(window) = attack_dialog && let Some(choices) = menu.as_mut() {
             confirmed_action = window.choose(choices, &data.assets).await;
-            if let Some(Action::Attack(choice)) = confirmed_action.as_ref()
+            if session.whiteboard.active {
+                if let Some(Action::Attack(choice)) = confirmed_action.take()
+                    && session.plan_attack(choice, choices.preferred_advancement().map(str::to_owned)) {
+                    selection.clear();
+                }
+            } else if let Some(Action::Attack(choice)) = confirmed_action.as_ref()
                 && let Some(plan) = session.hovered_attack().filter(|plan| plan.origin != plan.staging)
                 && let Some(preview) = plan.weapons.iter().find(|row| row.choice == *choice) {
                 after_walk = Some((preview.clone(), choices.preferred_advancement().map(str::to_owned)));

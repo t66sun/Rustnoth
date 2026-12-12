@@ -23,7 +23,12 @@ pub struct StrikePreview {
 impl AttackPreview {
     /// A movement event can replace either participant before the selected weapon is used.
     pub fn matches_current(&self, game: &FixedMatch<'_>) -> bool {
-        game.attack_previews(self.choice.from, self.choice.to).iter()
+        self.matches_from(game, self.choice.from)
+    }
+
+    /// Revalidate a queued attack while the attacker is still at its original hex.
+    pub fn matches_from(&self, game: &FixedMatch<'_>, origin: Hex) -> bool {
+        game.attack_previews_from(origin, self.choice.from, self.choice.to).iter()
             .any(|row| row.choice == self.choice && row.participants == self.participants)
     }
 }
