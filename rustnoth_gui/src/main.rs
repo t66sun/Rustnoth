@@ -485,6 +485,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
     let mut visible_turn_label = None;
     let mut turn_enabled = true;
     let mut visible_prompt = String::new();
+    let mut planning_on_start = display_preferences::planning_on_start()?;
     session.enable_combat_playback();
     loop {
         let now = (get_time() * 1000.0) as u64;
@@ -524,6 +525,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             commands.extend([map_menus::Command::ShowEnemyMoves, map_menus::Command::BestEnemyMoves]);
         }
         if !session.legal_actions().is_empty() {
+            if std::mem::take(&mut planning_on_start) { session.whiteboard.active = true; }
             let invert = is_key_pressed(KeyCode::Tab) && menu.is_none() && !walking
                 && !dialogue_open && !session.has_objective_notice() && after_walk.is_none();
             session.whiteboard.invert_while_held(invert, is_key_down(KeyCode::Tab));
