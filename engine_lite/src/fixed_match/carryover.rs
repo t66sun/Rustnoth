@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::board::{Battlefield, BoardError, Veteran};
 use crate::{hex::Hex, income::DEFAULT_BASE_INCOME, scenario_sides::bool_attribute, wml::{Node, Value}};
 use super::FixedMatch;
+use super::statistics::{LevelStatistics, SideStatistics};
 
 /// Unclaimed treasuries for the current campaign route. Used by the scenario loader.
 #[derive(Default)]
@@ -15,6 +16,7 @@ pub struct CampaignCarryover {
     pub gold: CampaignGold,
     units: BTreeMap<String, Vec<Veteran>>,
     successor_seed: Option<u32>,
+    statistics: Vec<LevelStatistics>,
 }
 
 impl CampaignCarryover {
@@ -27,6 +29,9 @@ impl CampaignCarryover {
     /// unclaimed treasuries for sides that rejoin the route in a later scenario.
     pub fn replay_roster(&self) -> Node {
         let mut roster = Node::default();
+        for level in &self.statistics {
+            roster.children.push(("statistics".into(), level.write()));
+        }
         for (id, (amount, add)) in &self.gold.0 {
             let mut treasury = Node::default();
             treasury.set_literal("save_id", id);
@@ -46,6 +51,10 @@ impl CampaignCarryover {
     pub fn from_replay_roster(roster: &Node) -> Option<Self> {
         let mut route = Self::default();
         for (tag, side) in &roster.children {
+            if tag == "statistics" {
+                route.statistics.push(LevelStatistics::read(side)?);
+                continue;
+            }
             if tag == "treasury" {
                 route.gold.0.insert(side.attribute("save_id")?.into(),
                     (side.attribute("amount")?.parse().ok()?, side.attribute("add")?.parse().ok()?));
@@ -157,6 +166,7 @@ impl GoldOverride {
 #[derive(Debug)]
 pub(crate) struct Treasury {
     save_id: Option<String>,
+    statistics_id: Option<String>,
     percentage: i32,
     add: bool,
     bonus: f64,
@@ -169,6 +179,7 @@ impl Treasury {
         let fallback = |key| side.attribute(key).filter(|v| !v.is_empty()).or_else(|| scenario.attribute(key));
         Self {
             save_id: save_id(side).filter(|_| persistent && !bool_attribute(side, "lost", false)).map(str::to_owned),
+            statistics_id: save_id(side).map(str::to_owned),
             percentage: fallback("carryover_percentage").and_then(|p| p.trim().parse().ok()).unwrap_or(80),
             add: matches!(fallback("carryover_add"), Some("yes" | "true")),
             bonus: side.attribute("carryover_bonus").and_then(bonus).unwrap_or(1.0),
@@ -184,11 +195,33 @@ impl Treasury {
 }
 
 impl FixedMatch<'_> {
+    fn statistics_id(&self, side: usize) -> String {
+        self.scenario.treasuries[side-1].statistics_id.clone().unwrap_or_else(|| side.to_string())
+    }
+
+    pub fn prior_statistics<'a>(&self, route: &'a CampaignCarryover, viewer: usize)
+        -> Vec<(&'a str, &'a SideStatistics)>
+    {
+        if self.statistics(viewer).is_none() { return Vec::new(); }
+        let id = self.statistics_id(viewer);
+        route.statistics.iter().filter(|level| level.save_id == id)
+            .map(|level| (level.name.as_str(), &level.stats)).collect()
+    }
+
     pub fn store_campaign_survivors(&self, campaign: &mut CampaignCarryover) {
         if self.next_scenario_after_victory().is_none() { return; }
         campaign.successor_seed = Some(self.rng.clone().next_u32());
         self.store_campaign_gold(&mut campaign.gold);
         for (side, treasury) in self.scenario.sides.iter().zip(&self.scenario.treasuries) {
+            if side.controller == crate::scenario_sides::SideController::Human
+                && let Some(stats) = self.statistics(side.side)
+            {
+                campaign.statistics.push(LevelStatistics {
+                    name: self.scenario.name.clone(),
+                    save_id: self.statistics_id(side.side),
+                    stats: stats.clone(),
+                });
+            }
             let Some(id) = &treasury.save_id else { continue };
             if treasury.remove_on_defeat && !self.side_survives(side.side) { continue; }
             campaign.units.insert(id.clone(), self.scenario.board.surviving_veterans(side.side));
