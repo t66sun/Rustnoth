@@ -76,10 +76,38 @@ impl super::BoardArt {
     pub(crate) fn announce_planning(&mut self, active: bool, _root: &Path, locale: &crate::title_screen::locale::Locale) {
         let mut lines = vec![locale.game(if active { "Planning mode activated!" } else { "Planning mode deactivated!" }).to_owned()];
         if active { lines.push(locale.game("(press $hotkey to deactivate)").replace("$hotkey", "p")); }
+        self.announce(&lines, [221;3], _root, locale);
+    }
+
+    pub(crate) fn announce_interrupted_move(&mut self, sighted: engine_lite::fixed_match::walk::InterruptedMove,
+        root: &Path, locale: &crate::title_screen::locale::Locale)
+    {
+        let enemies = sighted.enemies;
+        let friends = sighted.friends;
+        let (message, color) = if friends == 0 {
+            (locale.game_plural("Enemy unit sighted!", "$enemies enemy units sighted!", enemies)
+                .replace("$enemies", &enemies.to_string()), [255,0,0])
+        } else if enemies == 0 {
+            (locale.game_plural("Friendly unit sighted", "$friends friendly units sighted", friends)
+                .replace("$friends", &friends.to_string()), [0,181,26])
+        } else {
+            let friendly = locale.game_plural("Part of 'Units sighted! (...)' sentence^1 friendly", "$friends friendly", friends);
+            let hostile = locale.game_plural("Part of 'Units sighted! (...)' sentence^1 enemy", "$enemies enemy", enemies);
+            (locale.game("Units sighted! ($friendphrase, $enemyphrase)")
+                .replace("$friendphrase", friendly.rsplit('^').next().unwrap_or(friendly))
+                .replace("$enemyphrase", hostile.rsplit('^').next().unwrap_or(hostile))
+                .replace("$enemies", &enemies.to_string()).replace("$friends", &friends.to_string()), [221;3])
+        };
+        let hint = locale.game("(press $hotkey to keep moving)").replace("$hotkey", "t");
+        self.announce(&[message, hint], color, root, locale);
+    }
+
+    fn announce(&mut self, lines: &[String], color: [u8;3], _root: &Path, _locale: &crate::title_screen::locale::Locale) {
         #[cfg(windows)]
-        let renderer = crate::title_screen::tip_pango::Text::load(_root, locale.game("Lato"));
-        self.plan_arrows.notice = lines.iter().map(|text| {
-            super::Label::new(text, false, 24, [221; 3], super::board_viewport().width, self.font.as_ref(),
+        let renderer = crate::title_screen::tip_pango::Text::load(_root, _locale.game("Lato"));
+        self.plan_arrows.notice = lines.iter().enumerate().map(|(index, text)| {
+            let tint = if index == 0 { color } else { [221;3] };
+            super::Label::new(text, false, 24, tint, super::board_viewport().width, self.font.as_ref(),
                 #[cfg(windows)] renderer.as_ref())
         }).collect();
         self.plan_arrows.expires = get_time() + 1.6;
