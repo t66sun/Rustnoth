@@ -66,7 +66,7 @@ fn pop(open: &mut Vec<Hex>, visits: &BTreeMap<Hex, Visit>) -> Option<Hex> {
     Some(first)
 }
 
-pub(super) fn find(
+pub(crate) fn find(
     from: Hex,
     to: Hex,
     moves: u32,

@@ -1,6 +1,6 @@
 //! Select the attack hex facing the tile the cursor came from, as in mouse_handler.
 use engine_lite::{
-    fixed_match::{Action, FixedMatch, attack_preview::AttackPreview},
+    fixed_match::{Action, FixedMatch, attack_preview::AttackPreview, move_preview::PlannedPosition},
     hex::{Direction, Hex},
     observation::Observation,
 };
@@ -26,7 +26,7 @@ pub(crate) struct Cursor {
 
 impl Cursor {
     pub(crate) fn update(&mut self, endpoints: Option<(Hex, Hex)>, allow_move_attack: bool,
-        view: Option<&Observation>, actions: &[Action], game: &FixedMatch<'_>) {
+        view: Option<&Observation>, actions: &[Action], game: &FixedMatch<'_>, projected: Option<PlannedPosition>) {
         let Some(((origin, target), view)) = endpoints.zip(view) else {
             *self = Self::default();
             return;
@@ -43,17 +43,19 @@ impl Cursor {
             self.free = Some(target);
             return;
         };
+        let source = projected.map_or(origin, |position| position.origin());
         if view.allied_sides.contains(&defender.side) || defender.petrified
-            || !unit_at(origin).is_some_and(|unit| unit.side == view.side && unit.attacks_left.unwrap_or(0) > 0)
+            || !unit_at(source).is_some_and(|unit| unit.side == view.side && unit.attacks_left.unwrap_or(0) > 0)
         {
             return;
         }
 
-        let direct = actions.iter().any(|action| {
+        let projected_weapons = projected.map(|_| game.attack_previews_from(source, origin, target));
+        let direct = projected_weapons.as_ref().map_or_else(|| actions.iter().any(|action| {
             #[cfg(test)]
             DIRECT_ATTACK_ACTION_VISITS.set(DIRECT_ATTACK_ACTION_VISITS.get() + 1);
             matches!(action, Action::Attack(choice) if choice.from == origin && choice.to == target)
-        });
+        }), |weapons| !weapons.is_empty());
         let staging = if direct && origin.distance(target) > 1 {
             // Preserve a custom weapon that can already reach its target from here.
             Some(origin)
@@ -61,12 +63,16 @@ impl Cursor {
             let previous = previous.unwrap_or(origin);
             attack_hex(target, previous, self.free.unwrap_or(origin), |at| {
                 if at == origin { return direct; }
-                allow_move_attack && unit_at(at).is_none() && actions.contains(&Action::Move { from: origin, to: at })
+                allow_move_attack && unit_at(at).is_none() && match projected {
+                    Some(position) => game.followup_preview(position, at).is_some(),
+                    None => actions.contains(&Action::Move { from: origin, to: at }),
+                }
             })
         };
         if let Some(staging) = staging {
-            let mut weapons = game.attack_previews_from(origin, staging, target);
-            if staging == origin { weapons.retain(|row| actions.contains(&Action::Attack(row.choice))); }
+            let mut weapons = projected_weapons.filter(|_| staging == origin)
+                .unwrap_or_else(|| game.attack_previews_from(source, staging, target));
+            if staging == source { weapons.retain(|row| actions.contains(&Action::Attack(row.choice))); }
             if !weapons.is_empty() {
                 self.attack = Some(AttackRoute { origin, staging, target, weapons });
             }
@@ -148,17 +154,114 @@ type=Fighter
 
         view.allied_sides.push(2);
         for target in [origin, empty, occupied] {
-            cursor.update(Some((origin, target)), true, Some(&view), &actions, &game);
+            cursor.update(Some((origin, target)), true, Some(&view), &actions, &game, None);
             assert!(cursor.attack.is_none());
         }
         assert_eq!(cursor.free, Some(empty));
         assert_eq!(DIRECT_ATTACK_ACTION_VISITS.get(), 0);
 
         view.allied_sides.retain(|&side| side != 2);
-        cursor.update(Some((origin, empty)), true, Some(&view), &actions, &game);
-        cursor.update(Some((origin, occupied)), true, Some(&view), &actions, &game);
+        cursor.update(Some((origin, empty)), true, Some(&view), &actions, &game, None);
+        cursor.update(Some((origin, occupied)), true, Some(&view), &actions, &game, None);
         assert!(cursor.attack.is_some());
         assert!(DIRECT_ATTACK_ACTION_VISITS.get() > 0);
+    }
+
+    #[test]
+    fn landing_ghost_queues_a_second_move_then_an_attack_in_dependency_order() {
+        use crate::{selection::Selection, session::Session};
+        let scenario = std::str::from_utf8(ATTACK_SCENARIO).unwrap()
+            .replace("movement=4", "movement=4\nlevel=1")
+            .replace("Xv,Xv,Xv,Xv,Xv,Xv\"", "Xv,Gg,Gg,Gg,Gg,Xv\nXv,Xv,Xv,Xv,Xv,Xv\"");
+        let bundle = Bundle::parse(scenario.as_bytes()).unwrap();
+        let mut session = Session::new(bundle.start(3, |_| unreachable!()).unwrap());
+        let mut selection = Selection::default();
+        let origin = Hex { x: 0, y: 0 };
+        let mid = Hex { x: 1, y: 0 };
+        let staging = Hex { x: 2, y: 0 };
+        let target = Hex { x: 3, y: 0 };
+        let retreat = Hex { x: 2, y: 1 };
+        session.whiteboard.active = true;
+        assert!(session.plan_move(origin, mid));
+        assert!(selection.select_planned(mid, &session.whiteboard));
+        assert!(session.action_hints(selection.unit()).is_reachable(staging));
+        session.track_pointer(selection.unit().zip(Some(staging)), true);
+        let route = session.hovered_move().unwrap();
+        assert_eq!(route.steps, [(mid, 1), (staging, 1)]);
+        assert!(route.zone_of_control);
+        assert!(session.plan_move(mid, staging));
+        assert_eq!(session.whiteboard.source_of(staging), origin);
+        assert!(selection.select_planned(staging, &session.whiteboard));
+        assert!(!session.action_hints(selection.unit()).is_reachable(retreat));
+        assert!(!session.plan_move(staging, retreat));
+        session.track_pointer(Some((staging, target)), true);
+        let attack = session.hovered_attack().unwrap();
+        assert_eq!((attack.origin, attack.staging), (staging, staging));
+        let weapon = attack.weapons[1].choice;
+        assert!(session.plan_attack(weapon, None));
+        assert!(session.history().is_empty());
+        assert!(session.statistics().unwrap().overall[0].chances.is_empty());
+        assert!(session.observation().unwrap().units.iter().any(|unit| unit.position == origin));
+
+        session.whiteboard.reorder(Some(staging), true);
+        assert_eq!(session.whiteboard.moves().next().unwrap().from, origin);
+        for expected in [
+            Action::Move { from: origin, to: mid },
+            Action::Move { from: mid, to: staging },
+            Action::Attack(weapon),
+        ] {
+            let next = session.whiteboard.take_action(None, Some(target)).unwrap();
+            assert_eq!(next.action, expected);
+            session.apply(next.action).unwrap();
+        }
+        assert_eq!(session.history().len(), 3);
+        assert!(!session.statistics().unwrap().overall[0].chances.is_empty());
+        assert!(session.whiteboard.is_empty());
+    }
+
+    #[test]
+    fn ghost_route_obeys_the_remaining_budget_and_does_not_reveal_a_fogged_enemy() {
+        use crate::session::Session;
+        let scenario = std::str::from_utf8(ATTACK_SCENARIO).unwrap()
+            .replace("movement=4", "movement=2\nvision=0\nlevel=1")
+            .replace("[side]", "[side]\nfog=yes");
+        let bundle = Bundle::parse(scenario.as_bytes()).unwrap();
+        let mut session = Session::new(bundle.start(3, |_| unreachable!()).unwrap());
+        let at = |x| Hex { x, y: 0 };
+        session.whiteboard.active = true;
+        assert!(session.plan_move(at(0), at(1)));
+        assert!(!session.action_hints(Some(at(1))).is_reachable(at(3)));
+        assert!(!session.plan_move(at(1), at(3)));
+        session.track_pointer(Some((at(1), at(2))), true);
+        assert!(!session.hovered_move().unwrap().zone_of_control);
+        assert!(session.plan_move(at(1), at(2)));
+        session.track_pointer(Some((at(2), at(3))), true);
+        assert!(session.hovered_attack().is_none());
+        assert!(session.observation().unwrap().units.iter().all(|unit| unit.side == 1));
+        session.apply(Action::Move { from: at(0), to: at(2) }).unwrap();
+        assert!(session.whiteboard.is_empty());
+    }
+
+    #[test]
+    fn deleting_an_arrow_removes_its_dependent_approach_and_attack() {
+        use crate::session::Session;
+        let bundle = Bundle::parse(ATTACK_SCENARIO).unwrap();
+        let mut session = Session::new(bundle.start(3, |_| unreachable!()).unwrap());
+        let origin = Hex { x: 0, y: 0 };
+        let mid = Hex { x: 1, y: 0 };
+        let staging = Hex { x: 2, y: 0 };
+        let target = Hex { x: 3, y: 0 };
+        session.whiteboard.active = true;
+        assert!(session.plan_move(origin, mid));
+        session.track_pointer(Some((mid, target)), true);
+        let attack = session.hovered_attack().unwrap();
+        assert_eq!((attack.origin, attack.staging), (mid, staging));
+        let weapon = attack.weapons[0].choice;
+        assert!(session.plan_attack(weapon, None));
+        assert_eq!(session.whiteboard.moves().count(), 2);
+        session.whiteboard.delete(None, Some(mid));
+        assert!(session.whiteboard.is_empty());
+        assert!(session.history().is_empty());
     }
 
     #[test]
