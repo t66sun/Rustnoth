@@ -1296,7 +1296,18 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 continue;
             };
             match battle_console::dispatch(&line, &locale) {
-                Reply::Text(text) => {
+                reply @ (Reply::Text(_) | Reply::Whiteboard) => {
+                    let text = if let Reply::Text(text) = reply { text } else {
+                        session.whiteboard.active = !session.whiteboard.active;
+                        art.announce_planning(session.whiteboard.active, &data.wesnoth_root, &locale);
+                        menu = None;
+                        let notice = if session.whiteboard.active {
+                            "Planning mode activated!"
+                        } else {
+                            "Planning mode deactivated!"
+                        };
+                        format!("<whiteboard> {}", locale.game(notice))
+                    };
                     recent_chat = Some((get_time()+8., battle_chat::label(&data.wesnoth_root, &locale, art.font.as_ref(),
                         &text, 16, [255;3], render::board_viewport().width-12.)));
                 }
