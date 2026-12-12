@@ -66,6 +66,15 @@ pub struct UnitType {
 }
 
 impl UnitType {
+    pub fn allowed_genders(&self) -> &[bool] {
+        if self.genders.is_empty() { &[false] } else { &self.genders }
+    }
+
+    pub fn variation_ids(&self) -> impl Iterator<Item = &str> {
+        self.variations.iter().filter(|(_, kind)| crate::fixed_match::supports_unit(kind))
+            .map(|(id, _)| id.as_str())
+    }
+
     pub(crate) fn female_gender(&self, rng: Option<&mut crate::rng::ReplayRng>) -> bool {
         let index = rng.filter(|_| self.genders.len() > 1)
             .map_or(0, |rng| rng.next_u32() as usize % self.genders.len());

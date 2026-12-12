@@ -565,6 +565,14 @@ impl<'rules> Session<'rules> {
         Ok(true)
     }
 
+    pub fn debug_create(&mut self, at: Hex, unit: &engine_lite::fixed_match::DebugUnit) -> Result<bool, MatchError> {
+        if self.computer_action.is_some() || self.dialogue().is_some() || !self.game.debug_create(at, unit)? {
+            return Ok(false);
+        }
+        self.finish_debug(crate::save_replay::Event::DebugCreate(at, unit.clone()));
+        Ok(true)
+    }
+
     fn finish_debug(&mut self, event: crate::save_replay::Event) {
         self.history.push(event);
         self.redo = Default::default();

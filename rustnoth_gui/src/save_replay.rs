@@ -15,6 +15,7 @@ pub enum Event {
     ChangeSide(Hex),
     DebugKill(Hex),
     DebugTeleport(Hex, Hex),
+    DebugCreate(Hex, engine_lite::fixed_match::DebugUnit),
     Player(Action, Option<String>, Option<u32>),
     Computer(Option<u32>),
     Dismiss,
@@ -46,6 +47,7 @@ impl Event {
             Self::ChangeSide(position) if session.debug_change_side(*position)? => {}
             Self::DebugKill(position) if session.debug_kill(*position)? => {}
             Self::DebugTeleport(from, to) if session.debug_teleport(*from, *to)? => {}
+            Self::DebugCreate(position, unit) if session.debug_create(*position, unit)? => {}
             Self::Player(action, choice, seed) => {
                 session.apply_with_seed(action.clone(), choice.as_deref(), None, *seed)?;
             }
@@ -92,6 +94,13 @@ impl Event {
                 at(&mut node, "x", "y", *from);
                 at(&mut node, "to_x", "to_y", *to);
                 "debug_teleport"
+            }
+            Self::DebugCreate(position, unit) => {
+                at(&mut node, "x", "y", *position);
+                set(&mut node, "type", &unit.type_id);
+                set(&mut node, "female", unit.female);
+                set(&mut node, "variation", &unit.variation);
+                "debug_create"
             }
             Self::Computer(_) => "computer",
             Self::Dismiss => "dismiss_dialogue",
@@ -170,6 +179,11 @@ impl Event {
             "change_side" => return Ok(Self::ChangeSide(hex("x", "y")?)),
             "debug_kill" => return Ok(Self::DebugKill(hex("x", "y")?)),
             "debug_teleport" => return Ok(Self::DebugTeleport(hex("x", "y")?, hex("to_x", "to_y")?)),
+            "debug_create" => return Ok(Self::DebugCreate(hex("x", "y")?, engine_lite::fixed_match::DebugUnit {
+                type_id: field("type")?.into(),
+                female: field("female")?.parse().map_err(|_| invalid("Invalid unit gender"))?,
+                variation: field("variation")?.into(),
+            })),
             "computer" => return Ok(Self::Computer(seed)),
             "dismiss_dialogue" => return Ok(Self::Dismiss),
             "objectives_seen" => return Ok(Self::ObjectivesSeen),

@@ -5,7 +5,8 @@ use engine_lite::{fixed_match::Action, unit_type::UnitType};
 use macroquad::prelude::*;
 use rustnoth_gui::{choices::ActionOption, team_colors::TeamColors};
 
-use crate::{BoardData, dialog, render::load_texture};
+use crate::{BoardData, dialog, render::load_texture, title_screen::locale::Locale};
+use engine_lite::fixed_match::DebugUnit;
 
 pub(super) enum Result {
     Recruit(Action),
@@ -13,15 +14,15 @@ pub(super) enum Result {
     Cancel,
 }
 
-struct Entry<'a> {
-    action: &'a Action,
-    name: &'a str,
+struct Entry<'a, T> {
+    action: T,
+    name: String,
     id: &'a str,
     kind: &'a UnitType,
     sprite: Option<Texture2D>,
 }
 
-fn filtered(rows: &[Entry<'_>], query: &str) -> Vec<usize> {
+fn filtered<T>(rows: &[Entry<'_, T>], query: &str) -> Vec<usize> {
     let query = query.to_lowercase();
     rows.iter()
         .enumerate()
@@ -118,43 +119,70 @@ impl Art {
 }
 
 pub(super) async fn show(data: &BoardData, options: &[ActionOption], side: usize) -> Result {
-    let palette = fs::read(data.wesnoth_root.join("data/core/team-colors.cfg"))
-        .ok()
-        .and_then(|bytes| TeamColors::parse(&bytes).ok());
-    let mut rows: Vec<_> = options
+    let rows: Vec<_> = options
         .iter()
         .filter_map(|option| {
             let Action::Recruit { unit_type, .. } = &option.action else {
                 return None;
             };
             let kind = data.scenario.unit_type(unit_type)?;
-            let sprite = data
-                .assets
-                .unit_image(unit_type)
-                .and_then(|path| load_texture(&path, palette.as_ref().map(|p| (p, side))));
             Some(Entry {
                 action: &option.action,
-                name: &option.label,
+                name: option.label.clone(),
                 id: unit_type,
                 kind,
-                sprite,
+                sprite: None,
             })
         })
         .collect();
-    rows.sort_by(|a, b| a.name.cmp(b.name).then(a.id.cmp(b.id)));
-    if rows.is_empty() {
-        return Result::Cancel;
-    }
     let recall = options
         .iter()
         .any(|option| matches!(option.action, Action::Recall { .. }));
+    match choose(data, rows, side, recall, None).await {
+        Pick::Unit(action, _, _) => Result::Recruit(action.clone()),
+        Pick::Recall => Result::Recall,
+        Pick::Cancel => Result::Cancel,
+    }
+}
+
+pub(super) async fn create(data: &BoardData, side: usize, locale: &mut Locale) -> Option<DebugUnit> {
+    let rows = data.scenario.creatable_units().map(|kind| {
+        let id = kind.id.as_str();
+        let mut name = data.assets.unit_help_text(id)
+            .map_or_else(|| id.to_owned(), |node| locale.attribute(&data.wesnoth_root, node, "name", id));
+        if name != id { name.push_str(&format!(" ({id})")); }
+        Entry { action: id, name, id, kind, sprite: None }
+    }).collect();
+    let Pick::Unit(id, female, variation) = choose(data, rows, side, false, Some(locale)).await else {
+        return None;
+    };
+    Some(DebugUnit { type_id: id.into(), female, variation })
+}
+
+enum Pick<T> {
+    Unit(T, bool, String),
+    Recall,
+    Cancel,
+}
+
+async fn choose<T: Copy>(data: &BoardData, mut rows: Vec<Entry<'_, T>>, side: usize,
+    recall: bool, create: Option<&Locale>) -> Pick<T>
+{
+    rows.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(b.id)));
+    if rows.is_empty() { return Pick::Cancel; }
+    let palette = fs::read(data.wesnoth_root.join("data/core/team-colors.cfg"))
+        .ok()
+        .and_then(|bytes| TeamColors::parse(&bytes).ok());
+    let mut female = false;
+    let mut variation = String::new();
+    let mut previous = None;
     let art = Art::load(data);
     let mut portraits = HashMap::new();
     let mut query = String::new();
     let mut matches = filtered(&rows, "");
     let mut cursor = 0usize;
     let mut first = 0usize;
-    let mut editing = false;
+    let mut editing = create.is_some();
     let mut last_click = None;
     let backdrop = dialog::Backdrop::capture(FilterMode::Linear);
     next_frame().await;
@@ -277,7 +305,7 @@ pub(super) async fn show(data: &BoardData, options: &[ActionOption], side: usize
             EDGE,
         );
         art.label(
-            "Recruit Unit",
+            create.map_or("Recruit Unit", |locale| locale.ui("Create Unit")),
             left,
             panel.y + 38.0,
             27,
@@ -300,7 +328,7 @@ pub(super) async fn show(data: &BoardData, options: &[ActionOption], side: usize
             if editing { GOLD } else { EDGE },
         );
         art.label(
-            if query.is_empty() { "Filter" } else { &query },
+            if query.is_empty() { create.map_or("Filter", |locale| locale.ui("Filter")) } else { &query },
             filter.x + 7.0,
             filter.y + 21.0,
             16,
@@ -309,7 +337,11 @@ pub(super) async fn show(data: &BoardData, options: &[ActionOption], side: usize
         );
         let mut confirm = is_key_pressed(KeyCode::Enter);
         for (i, &index) in matches.iter().enumerate().skip(first).take(visible) {
-            let row = &rows[index];
+            let row = &mut rows[index];
+            if row.sprite.is_none() {
+                row.sprite = data.assets.unit_image(row.id)
+                    .and_then(|path| load_texture(&path, palette.as_ref().map(|p| (p, side))));
+            }
             let rect = Rect::new(
                 split,
                 top + (i - first) as f32 * row_height,
@@ -340,13 +372,17 @@ pub(super) async fn show(data: &BoardData, options: &[ActionOption], side: usize
                 image(sprite, Rect::new(rect.x + 2.0, rect.y, 66.0, 66.0), true);
             }
             art.label(
-                row.name,
+                &row.name,
                 rect.x + 73.0,
                 rect.y + 25.0,
                 18,
                 LIGHT,
                 rect.w - 79.0,
             );
+            if create.is_some() {
+                art.label(data.assets.unit_race_name(row.id).unwrap_or(""), rect.x+73., rect.y+50., 16, GOLD, rect.w-79.);
+                continue;
+            }
             if let Some(gold) = &art.gold {
                 image(
                     gold,
@@ -388,7 +424,7 @@ pub(super) async fn show(data: &BoardData, options: &[ActionOption], side: usize
                 art.label(value, left, y, size, color, preview.w)
             };
             let y = preview.bottom() + 22.0;
-            print(row.name, y, 23, GOLD);
+            print(&row.name, y, 23, GOLD);
             print(
                 &format!("Level {}   ·   {:?}", row.kind.level, row.kind.alignment),
                 y + 23.0,
@@ -422,15 +458,36 @@ pub(super) async fn show(data: &BoardData, options: &[ActionOption], side: usize
             }
         }
         let footer = panel.bottom() - 42.0;
+        if let Some(locale) = create && let Some(&index) = matches.get(cursor) {
+            let kind = rows[index].kind;
+            let genders = kind.allowed_genders();
+            if previous != Some(index) {
+                previous = Some(index);
+                female = genders[0];
+                variation.clear();
+            }
+            let gender = locale.ui(if female { "Female" } else { "Male" });
+            if art.button(Rect::new(left, footer, 90., 31.), gender, mouse, genders.len() > 1) {
+                female = !female;
+            }
+            let name = if variation.is_empty() {
+                locale.ui("unit_variation^Default Variation").trim_start_matches("unit_variation^")
+            } else { &variation };
+            if art.button(Rect::new(left + 96., footer, 208., 31.), name, mouse, kind.variation_ids().next().is_some()) {
+                let mut choices = std::iter::once("").chain(kind.variation_ids());
+                choices.find(|id| *id == variation);
+                variation = choices.next().unwrap_or_default().into();
+            }
+        }
         confirm |= art.button(
             Rect::new(panel.right() - 213.0, footer, 95.0, 31.0),
-            "Recruit",
+            create.map_or("Recruit", |locale| locale.ui("Create")),
             mouse,
             !matches.is_empty(),
         );
         let cancel = art.button(
             Rect::new(panel.right() - 108.0, footer, 95.0, 31.0),
-            "Cancel",
+            create.map_or("Cancel", |locale| locale.ui("Cancel")),
             mouse,
             true,
         );
@@ -439,13 +496,13 @@ pub(super) async fn show(data: &BoardData, options: &[ActionOption], side: usize
         set_default_camera();
         if cancel || is_key_pressed(KeyCode::Escape) || is_mouse_button_pressed(MouseButton::Right)
         {
-            return Result::Cancel;
+            return Pick::Cancel;
         }
         if choose_recall || recall && is_key_pressed(KeyCode::R) && !editing {
-            return Result::Recall;
+            return Pick::Recall;
         }
         if confirm && let Some(&index) = matches.get(cursor) {
-            return Result::Recruit(rows[index].action.clone());
+            return Pick::Unit(rows[index].action, female, variation);
         }
         next_frame().await;
     }
@@ -466,7 +523,7 @@ mod tests {
         };
         let row = Entry {
             action: &action,
-            name: "City Guard",
+            name: "City Guard".into(),
             id: &unit.id,
             kind: &unit,
             sprite: None,

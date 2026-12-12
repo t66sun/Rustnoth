@@ -4,6 +4,26 @@ use engine_lite::{fixed_match::{Action, MatchError}, hex::Hex, scenario_bundle::
 const REVOLT: &str = "peasant_revolt_menu_option";
 
 #[test]
+fn debug_create_places_a_ready_unit_without_spending_gold_or_counting_a_recruit() {
+    use engine_lite::fixed_match::DebugUnit;
+    let map = format!("{MAP}[/scenario]").replace("fog=yes", "fog=no");
+    let bundle = Bundle::parse(map.as_bytes()).unwrap();
+    let start = || Session::new(bundle.start(3, |_| unreachable!()).unwrap());
+    let mut live = start();
+    let at = Hex { x: 1, y: 0 };
+    let unit = DebugUnit { type_id: "Peasant".into(), female: false, variation: String::new() };
+    assert!(live.debug_create(at, &unit).unwrap());
+    let view = live.observation().unwrap();
+    assert_eq!(view.gold, Some(100));
+    let created = view.units.iter().find(|u| u.position == at).unwrap();
+    assert_eq!((created.side, created.moves_left), (1, Some(5)));
+    assert!(live.statistics().unwrap().recruits.kinds.is_empty());
+    let mut loaded = start();
+    crate::save_replay::Event::decode(&live.history()[0].encode()).unwrap().apply(&mut loaded).unwrap();
+    assert_eq!(live.observation(), loaded.observation());
+}
+
+#[test]
 fn debug_teleport_keeps_movement_and_does_not_replace_an_occupant() {
     let map = format!("{MAP}[/scenario]").replace("fog=yes", "fog=no");
     let bundle = Bundle::parse(map.as_bytes()).unwrap();

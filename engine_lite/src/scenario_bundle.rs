@@ -106,6 +106,10 @@ impl Bundle {
         self.unit_types.get(id)
     }
 
+    pub fn creatable_units(&self) -> impl Iterator<Item = &UnitType> {
+        self.unit_types.values().filter(|kind| crate::fixed_match::supports_unit(kind))
+    }
+
     /// Public unit-type help uses the same terrain and resistance tables as combat.
     pub fn unit_resistances<'a>(&'a self, unit: &'a UnitType) -> BTreeMap<&'a str, i32> {
         let base = self.resistance.get(&unit.movement_type);
