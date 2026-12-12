@@ -545,11 +545,23 @@ impl<'rules> Session<'rules> {
         if self.computer_action.is_some() || self.dialogue().is_some() || !self.game.debug_change_side(at)? {
             return Ok(false);
         }
-        self.history.push(crate::save_replay::Event::ChangeSide(at));
+        self.finish_debug(crate::save_replay::Event::ChangeSide(at));
+        Ok(true)
+    }
+
+    pub fn debug_kill(&mut self, at: Hex) -> Result<bool, MatchError> {
+        if self.computer_action.is_some() || self.dialogue().is_some() || !self.game.debug_kill(at)? {
+            return Ok(false);
+        }
+        self.finish_debug(crate::save_replay::Event::DebugKill(at));
+        Ok(true)
+    }
+
+    fn finish_debug(&mut self, event: crate::save_replay::Event) {
+        self.history.push(event);
         self.redo = Default::default();
         self.tutorial_undo = None;
         self.refresh();
-        Ok(true)
     }
 
     pub fn can_finish_attack(&self, preview: &engine_lite::fixed_match::attack_preview::AttackPreview) -> bool {

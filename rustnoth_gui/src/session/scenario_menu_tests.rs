@@ -4,6 +4,27 @@ use engine_lite::{fixed_match::{Action, MatchError}, hex::Hex, scenario_bundle::
 const REVOLT: &str = "peasant_revolt_menu_option";
 
 #[test]
+fn debug_kill_fires_death_events_and_replays_only_for_visible_targets() {
+    use crate::save_replay::Event;
+    let map = format!("{MAP}[event]\nname=die\n[gold]\nside=1\namount=17\n[/gold]\n[/event]\n[/scenario]");
+    let far = Hex { x: 4, y: 0 };
+    let fog = Bundle::parse(map.as_bytes()).unwrap();
+    let mut hidden = Session::new(fog.start(3, |_| unreachable!()).unwrap());
+    assert!(!hidden.debug_kill(far).unwrap());
+    assert!(hidden.history().is_empty());
+    let bundle = Bundle::parse(map.replace("fog=yes","fog=no").as_bytes()).unwrap();
+    let start = || Session::new(bundle.start(3, |_| unreachable!()).unwrap());
+    let mut live = start();
+    assert!(live.debug_kill(far).unwrap());
+    assert_eq!(live.state(), engine_lite::fixed_match::MatchState::Won(1));
+    assert_eq!(live.observation().unwrap().gold, Some(117));
+    let mut loaded = start();
+    Event::decode(&live.history()[0].encode()).unwrap().apply(&mut loaded).unwrap();
+    assert_eq!(live.observation(), loaded.observation());
+    assert_eq!(live.state(), loaded.state());
+}
+
+#[test]
 fn change_side_cycles_a_visible_unit_and_replays_without_access_to_fog() {
     use crate::save_replay::Event;
     let map = format!("{MAP}[/scenario]");

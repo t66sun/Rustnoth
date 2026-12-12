@@ -571,7 +571,7 @@ fn presentation_only(tag: &str, cfg: &Node) -> bool {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct UnitFilter {
     locations: Vec<WmlRectangle>,
     excluded: Vec<Self>,

@@ -1,6 +1,17 @@
 use super::{FixedMatch, Hex, MatchError, MatchState};
 
 impl FixedMatch<'_> {
+    pub fn debug_kill(&mut self, at: Hex) -> Result<bool, MatchError> {
+        let MatchState::Playing(turn) = self.state else { return Ok(false) };
+        let Some(view) = self.observation_for(turn.side) else { return Ok(false) };
+        if !view.units.iter().any(|u| u.position == at) { return Ok(false); }
+        self.commit_deferred_sight(turn.side);
+        let action = crate::scenario_events::kill::KillAction::at_event_hex();
+        self.kill_units(action, Some(at))?;
+        self.check_victory()?;
+        Ok(true)
+    }
+
     /// The local debug command is replayed separately from normal legal orders.
     pub fn debug_change_side(&mut self, at: Hex) -> Result<bool, MatchError> {
         let MatchState::Playing(turn) = self.state else { return Ok(false) };

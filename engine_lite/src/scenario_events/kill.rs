@@ -12,6 +12,13 @@ pub(crate) struct KillAction {
 }
 
 impl KillAction {
+    pub(crate) fn at_event_hex() -> Self {
+        Self {
+            victims: UnitFilter::default(), killer: None, event_hex: true,
+            on_map: true, on_recall: false, fire_event: true,
+        }
+    }
+
     pub(super) fn read(cfg: &Node) -> Option<Self> {
         let mut filter = cfg.clone();
         let mut killer = None;
