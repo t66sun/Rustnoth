@@ -20,6 +20,7 @@ const WINDOW: Setting = Setting { file: "window-mode", off: "windowed", on: "ful
 const GRID: Setting = Setting { file: "map-grid", off: "off", on: "on" };
 const SKIP_AI: Setting = Setting { file: "skip-ai-moves", off: "off", on: "on" };
 const TURN_DIALOG: Setting = Setting { file: "turn-dialog", off: "off", on: "on" };
+const PLANNING_ON_START: Setting = Setting { file: "enable_planning_mode_on_start", off: "off", on: "on" };
 const SAVE_REPLAYS: Setting = Setting { file: "save-replays", off: "off", on: "on" };
 
 #[derive(Clone, Copy)]
@@ -63,6 +64,8 @@ pub fn grid() -> io::Result<bool> { GRID.read(&config_directory()?) }
 pub fn save_grid(enabled: bool) -> io::Result<()> { GRID.write(&config_directory()?, enabled) }
 pub fn skip_ai_moves() -> io::Result<bool> { SKIP_AI.read(&config_directory()?) }
 pub fn turn_dialog() -> io::Result<bool> { TURN_DIALOG.read(&config_directory()?) }
+pub fn planning_on_start() -> io::Result<bool> { PLANNING_ON_START.read(&config_directory()?) }
+pub fn set_planning_on_start(on: bool) -> io::Result<()> { PLANNING_ON_START.write(&config_directory()?, on) }
 pub fn set_turn_dialog(on: bool) -> io::Result<()> { TURN_DIALOG.write(&config_directory()?, on) }
 pub fn save_replays() -> io::Result<bool> { SAVE_REPLAYS.read_or(&config_directory()?, true) }
 pub fn set_save_replays(enabled: bool) -> io::Result<()> { SAVE_REPLAYS.write(&config_directory()?, enabled) }
@@ -130,6 +133,10 @@ mod tests {
         GRID.write(&dir, true).unwrap();
         assert!(GRID.read(&dir).unwrap());
         assert!(!SKIP_AI.read(&dir).unwrap());
+        assert!(!PLANNING_ON_START.read(&dir).unwrap());
+        PLANNING_ON_START.write(&dir, true).unwrap();
+        assert!(PLANNING_ON_START.read(&dir).unwrap());
+        fs::remove_file(dir.join(PLANNING_ON_START.file)).unwrap();
         assert!(SAVE_REPLAYS.read_or(&dir, true).unwrap());
         SAVE_REPLAYS.write(&dir, false).unwrap();
         assert!(!SAVE_REPLAYS.read_or(&dir, true).unwrap());
