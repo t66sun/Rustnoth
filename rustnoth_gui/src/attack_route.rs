@@ -162,6 +162,64 @@ type=Fighter
     }
 
     #[test]
+    fn planned_attack_queues_the_selected_weapon_without_spending_movement_or_rolling_combat() {
+        use crate::session::{Session, whiteboard::AfterMoves};
+        let bundle = Bundle::parse(ATTACK_SCENARIO).unwrap();
+        let mut session = Session::new(bundle.start(3, |_| unreachable!()).unwrap());
+        let origin = Hex { x: 0, y: 0 };
+        let staging = Hex { x: 2, y: 0 };
+        let target = Hex { x: 3, y: 0 };
+        session.track_pointer(Some((origin, target)), true);
+        let choice = session.hovered_attack().unwrap().weapons[1].choice;
+        assert!(!session.plan_attack(choice, None));
+        session.whiteboard.active = true;
+        assert!(session.plan_attack(choice, None));
+        assert_eq!(session.whiteboard.attacks().collect::<Vec<_>>(), [choice]);
+        assert_eq!(session.whiteboard.moves().next().unwrap().to, staging);
+        assert!(session.history().is_empty());
+        assert!(session.statistics().unwrap().overall[0].chances.is_empty());
+        assert!(session.observation().unwrap().units.iter().any(|unit| unit.position == origin));
+        session.whiteboard.delete(None, Some(target));
+        assert!(session.whiteboard.is_empty());
+        assert!(session.history().is_empty());
+
+        assert!(session.plan_attack(choice, None));
+        session.whiteboard.start_batch(AfterMoves::Stop);
+        let order = session.whiteboard.next_batch_action().unwrap();
+        assert_eq!(order.action, Action::Move { from: origin, to: staging });
+        let (preview, advancement) = order.after_walk.unwrap();
+        assert_eq!(preview.choice, choice);
+        assert!(!session.can_finish_attack(&preview));
+        session.apply(order.action).unwrap();
+        assert!(session.can_finish_attack(&preview));
+        session.apply_with_advancement(Action::Attack(preview.choice), advancement.as_deref()).unwrap();
+        assert_eq!(session.history().len(), 2);
+        assert!(!session.statistics().unwrap().overall[0].chances.is_empty());
+        assert!(session.whiteboard.next_batch_action().is_none());
+    }
+
+    #[test]
+    fn adjacent_planned_attack_executes_in_place_and_expires_if_the_unit_already_attacked() {
+        use crate::session::Session;
+        let bundle = Bundle::parse(ATTACK_SCENARIO).unwrap();
+        let mut session = Session::new(bundle.start(3, |_| unreachable!()).unwrap());
+        let from = Hex { x: 2, y: 0 };
+        let target = Hex { x: 3, y: 0 };
+        session.apply(Action::Move { from: Hex { x: 0, y: 0 }, to: from }).unwrap();
+        session.whiteboard.active = true;
+        session.track_pointer(Some((from, target)), true);
+        let choice = session.hovered_attack().unwrap().weapons[0].choice;
+        assert!(session.plan_attack(choice, None));
+        assert!(session.whiteboard.moves().next().is_none());
+        let order = session.whiteboard.take_action(Some(from), None).unwrap();
+        assert_eq!(order.action, Action::Attack(choice));
+        assert!(order.after_walk.is_none());
+        assert!(session.plan_attack(choice, None));
+        session.apply(order.action).unwrap();
+        assert!(session.whiteboard.is_empty());
+    }
+
+    #[test]
     fn hovering_enemy_previews_the_approach_without_moving_and_confirms_the_same_weapon() {
         use crate::session::Session;
         let bundle = Bundle::parse(ATTACK_SCENARIO).unwrap();

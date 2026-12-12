@@ -948,8 +948,11 @@ fn draw_board(view: &Observation, layout: &BoardLayout, art: &mut BoardArt, move
     art.lighting.flat([0; 3]);
     if let Some(reach) = enemies { reach::draw_counts(reach, layout, viewport, art.font.as_ref()); }
     if let Some(focus) = &hover_art { focus.draw(layout, true); }
+    for attack in plans.attacks() {
+        art.footsteps.draw_attack(layout, attack.from, attack.to, viewport, true);
+    }
     if let Some(plan) = movement.session.hovered_attack() {
-        art.footsteps.draw_attack(layout, plan.staging, plan.target, viewport);
+        art.footsteps.draw_attack(layout, plan.staging, plan.target, viewport, false);
     }
     if let Some(pose) = &art.combat_pose { pose.draw_impact(layout, art.font.as_ref(), |at| {
         let unit = view.units.iter().find(|u| u.position == at);
