@@ -35,6 +35,7 @@ impl Mode {
         if side_overrides.get(view.side.checked_sub(1)?) == Some(&true) { return None; }
         match self {
             Self::NoMoves if view.units.iter().any(|unit| unit.side == view.side)
+                && session.whiteboard.is_empty()
                 && !acted_this_turn(session.history()) => Some(NO_MOVES),
             Self::Green if session.has_unused_unit(true) => Some(GREEN),
             Self::Yellow if session.has_unused_unit(false) => Some(YELLOW),
@@ -144,6 +145,15 @@ no_turn_confirmation=yes
         assert_eq!(Mode::parse("no_moves").prompt(&session, &overrides), Some(NO_MOVES));
         assert_eq!(Mode::Green.prompt(&session, &overrides), Some(GREEN));
         assert_eq!(Mode::parse("no").prompt(&session, &overrides), None);
+        let from = Hex { x: 0, y: 0 };
+        session.whiteboard.active = true;
+        assert!(session.plan_move(from, Hex { x: 1, y: 0 }));
+        for mode in [Mode::NoMoves, Mode::Green, Mode::Yellow] {
+            assert_eq!(mode.prompt(&session, &overrides), None);
+        }
+        session.whiteboard.delete(Some(from), None);
+        assert_eq!(Mode::NoMoves.prompt(&session, &overrides), Some(NO_MOVES));
+        assert_eq!(Mode::Yellow.prompt(&session, &overrides), Some(YELLOW));
         session.apply(Action::Move { from: Hex { x: 0, y: 0 }, to: Hex { x: 1, y: 0 } }).unwrap();
         assert_eq!(Mode::NoMoves.prompt(&session, &overrides), None);
         assert_eq!(Mode::Green.prompt(&session, &overrides), None);

@@ -115,6 +115,10 @@ pub enum AfterMoves { Stop, EndTurn }
 impl Whiteboard {
     pub fn is_empty(&self) -> bool { self.orders.is_empty() }
 
+    pub(super) fn has_order_for(&self, at: Hex) -> bool {
+        self.orders.iter().any(|order| order.origin() == at)
+    }
+
     pub fn moves(&self) -> impl Iterator<Item = &PlannedMove> {
         self.orders.iter().filter_map(PlannedAction::movement)
     }
