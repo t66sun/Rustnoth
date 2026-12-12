@@ -40,14 +40,20 @@ pub(super) fn draw_counts(
         let [x, y] = layout.tile_origin(*hex);
         let center = vec2(x + size / 2.0, y + size / 2.0);
         if !viewport.contains(center.to_array()) { continue; }
-        let label = count.to_string();
-        let text = measure_text(&label, font, pixels, 1.0);
-        let left = center.x - text.width / 2.0;
-        let baseline = center.y + text.offset_y - text.height / 2.0;
-        for (dx, dy, color) in [(-1., 0., BLACK), (1., 0., BLACK), (0., -1., BLACK), (0., 1., BLACK),
-            (0., 0., Color::from_rgba(255, 255, 0, 255))] {
-            draw_text_ex(&label, left + dx, baseline + dy, TextParams { font, font_size: pixels, color, ..Default::default() });
-        }
+        number(center, &count.to_string(), pixels, Color::from_rgba(255, 255, 0, 255), font);
+    }
+}
+
+pub(super) fn number(center: Vec2, label: &str, pixels: u16,
+    color: macroquad::color::Color, font: Option<&macroquad::text::Font>)
+{
+    use macroquad::prelude::*;
+    let text = measure_text(label, font, pixels, 1.0);
+    let left = center.x - text.width / 2.0;
+    let baseline = center.y + text.offset_y - text.height / 2.0;
+    for (dx, dy, color) in [(-1., 0., BLACK), (1., 0., BLACK), (0., -1., BLACK), (0., 1., BLACK),
+        (0., 0., color)] {
+        draw_text_ex(label, left + dx, baseline + dy, TextParams { font, font_size: pixels, color, ..Default::default() });
     }
 }
 

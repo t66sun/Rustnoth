@@ -954,6 +954,15 @@ fn draw_board(view: &Observation, layout: &BoardLayout, art: &mut BoardArt, move
     if let Some(plan) = movement.session.hovered_attack() {
         art.footsteps.draw_attack(layout, plan.staging, plan.target, viewport, false);
     }
+    let highlighted = plans.hovered_index(hovered);
+    for (number, at) in plans.numbering() {
+        // whiteboard::manager::draw_numbers places the label just right of the sprite.
+        let center = Vec2::from_array(layout.tile_origin(at)) + vec2(0.8, 0.4) * size;
+        if !viewport.contains(center.to_array()) { continue; }
+        let points = if highlighted == Some(number - 1) { 19. } else { 15. };
+        let pixels = (points * size / ART_HEX_SIZE).round().max(1.) as u16;
+        reach::number(center, &number.to_string(), pixels, art.label_side_color(view.side), art.font.as_ref());
+    }
     if let Some(pose) = &art.combat_pose { pose.draw_impact(layout, art.font.as_ref(), |at| {
         let unit = view.units.iter().find(|u| u.position == at);
         raised(unit.map_or("", |u| &u.type_id), at, at, 0.0)
