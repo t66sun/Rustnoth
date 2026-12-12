@@ -217,13 +217,24 @@ impl BoardArt {
     pub fn start_observed_walk(&mut self, walk: engine_lite::fixed_match::walk::VisibleWalk, assets: &AssetCatalog) {
         self.load_movement(&walk.unit_type, walk.side, assets);
         if walk.visible_destination.is_none() {
-            let palette = self.team_colors.as_ref().map(|colors| (colors, walk.side));
-            self.units.entry(walk.unit_type.clone()).or_default().entry(walk.side).or_insert_with(|| {
-                let path = assets.unit_image(&walk.unit_type)?;
-                self.sprite_paths.texture(path, palette)
-            });
+            self.load_unit_sprite(&walk.unit_type, walk.side, assets);
         }
         self.walk.start_observed(walk, (get_time() * 1000.0) as u64, self.animation_rate());
+    }
+
+    fn load_unit_sprite(&mut self, kind: &str, side: usize, assets: &AssetCatalog) {
+        let palette = self.team_colors.as_ref().map(|colors| (colors, side));
+        self.units.entry(kind.to_owned()).or_default().entry(side).or_insert_with(|| {
+            let path = assets.unit_image(kind)?;
+            self.sprite_paths.texture(path, palette)
+        });
+    }
+
+    pub fn load_placements(&mut self, plans: &rustnoth_gui::session::whiteboard::Whiteboard,
+        side: usize, assets: &AssetCatalog) {
+        for plan in plans.placements() {
+            self.load_unit_sprite(&plan.unit_type, side, assets);
+        }
     }
 
     pub fn new(wesnoth_root: &Path, speed: crate::display_preferences::speed::Speed,
@@ -372,14 +383,7 @@ impl BoardArt {
                     self.sprite_paths.texture(path, palette)
                 })
             });
-            self.units
-                .entry(unit.type_id.clone())
-                .or_default()
-                .entry(unit.side)
-                .or_insert_with(|| {
-                    let path = assets.unit_image(&unit.type_id)?;
-                    self.sprite_paths.texture(path, palette)
-                });
+            self.load_unit_sprite(&unit.type_id, unit.side, assets);
         }
     }
 
@@ -884,6 +888,13 @@ fn draw_board(view: &Observation, layout: &BoardLayout, art: &mut BoardArt, move
     }
     foreground.for_each(draw_foreground);
     art.lighting.flat([0; 3]);
+    for plan in plans.placements() {
+        let Some(sprite) = art.units.get(&plan.unit_type).and_then(|s| s.get(&view.side)).and_then(Option::as_ref) else { continue };
+        let center = raised(&plan.unit_type, plan.to, plan.to, 0.) + Vec2::splat(size * 0.5);
+        if let Some(rect) = sprite_rect(center, sprite.size(), size, Some(viewport)) {
+            sprite.draw(rect, Color::new(1.,1.,1.,0.5), false);
+        }
+    }
     for plan in plans.moves() {
         let Some(unit) = view.units.iter().find(|u| u.position == plan.from && u.side == view.side) else { continue };
         let Some(sprite) = art.units.get(&unit.type_id).and_then(|s| s.get(&unit.side)).and_then(Option::as_ref) else { continue };
@@ -955,6 +966,12 @@ fn draw_board(view: &Observation, layout: &BoardLayout, art: &mut BoardArt, move
         art.footsteps.draw_attack(layout, plan.staging, plan.target, viewport, false);
     }
     let highlighted = plans.hovered_index(hovered);
+    for plan in plans.placements() {
+        let center = Vec2::from_array(layout.tile_origin(plan.to)) + vec2(0.5, 0.7) * size;
+        if !viewport.contains(center.to_array()) { continue; }
+        let pixels = (16. * size / ART_HEX_SIZE).round().max(1.) as u16;
+        reach::number(center, &format!("−{}", plan.cost), pixels, Color::from_rgba(255,0,0,255), art.font.as_ref());
+    }
     for (number, at) in plans.numbering() {
         // whiteboard::manager::draw_numbers places the label just right of the sprite.
         let center = Vec2::from_array(layout.tile_origin(at)) + vec2(0.8, 0.4) * size;

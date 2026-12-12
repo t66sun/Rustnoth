@@ -162,9 +162,9 @@ fn geometry(w: f32, h: f32) -> ([Rect; 2], f32, bool) {
     )
 }
 
-pub(super) fn destination(cmd: Command, actions: &[Action], near: Option<Hex>) -> Option<Hex> {
+pub(super) fn destination<'a>(cmd: Command, actions: impl IntoIterator<Item = &'a Action>, near: Option<Hex>) -> Option<Hex> {
     actions
-        .iter()
+        .into_iter()
         .filter_map(|action| match (cmd, action) {
             (Command::Recruit, Action::Recruit { to, .. })
             | (Command::Recall, Action::Recall { to, .. }) => Some(*to),
@@ -193,11 +193,12 @@ pub(super) fn next_unit(view: &Observation, selected: Option<Hex>) -> Option<Hex
     Some(first)
 }
 
-pub(super) fn castle_commands(commands: &mut Vec<Command>, target: Hex, actions: &[Action]) {
-    if actions.iter().any(|action| matches!(action, Action::Recruit { to, .. } if *to == target)) {
+pub(super) fn castle_commands<'a>(commands: &mut Vec<Command>, target: Hex,
+    actions: impl IntoIterator<Item = &'a Action> + Clone) {
+    if actions.clone().into_iter().any(|action| matches!(action, Action::Recruit { to, .. } if *to == target)) {
         commands.push(Command::RecruitAt(target));
     }
-    if actions.iter().any(|action| matches!(action, Action::Recall { to, .. } if *to == target)) {
+    if actions.into_iter().any(|action| matches!(action, Action::Recall { to, .. } if *to == target)) {
         commands.push(Command::RecallAt(target));
     }
 }
@@ -231,7 +232,8 @@ pub(super) fn unit_shortcut(described: Option<Hex>, down: impl Fn(KeyCode) -> bo
     }
 }
 
-pub(super) fn available(objectives: bool, units: bool, can_cycle: bool, actions: &[Action]) -> Vec<Command> {
+pub(super) fn available<'a>(objectives: bool, units: bool, can_cycle: bool,
+    actions: impl IntoIterator<Item = &'a Action> + Clone) -> Vec<Command> {
     let mut commands = Vec::new();
     if objectives {
         commands.push(Command::Objectives)
@@ -259,7 +261,7 @@ pub(super) fn available(objectives: bool, units: bool, can_cycle: bool, actions:
     commands.push(Command::Speak);
     commands.push(Command::EnterCommand);
     for c in [Command::Recruit, Command::Recall] {
-        if destination(c, actions, None).is_some() {
+        if destination(c, actions.clone(), None).is_some() {
             commands.push(c)
         }
     }
