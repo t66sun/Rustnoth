@@ -1,4 +1,5 @@
-//! Unexecuted orders belong to the local player for the current turn.
+//! Orders belong to the planning side. Only the current turn's legs are executable.
+mod routes;
 use super::Session;
 mod placement;
 pub use placement::PlannedPlacement;
@@ -20,15 +21,12 @@ pub struct PlannedMove {
 }
 
 impl PlannedMove {
-    fn action(&self) -> Action { Action::Move { from: self.from, to: self.to } }
+    fn action(&self) -> Action { Action::Move { from: self.from, to: self.first_stop() } }
 
     fn refresh(&mut self, game: &FixedMatch<'_>, legal: &[Action]) -> bool {
-        if !legal.contains(&self.action()) || game.planned_mover(self.from).as_ref() != Some(&self.mover) {
-            return false;
-        }
-        let Some(route) = game.move_preview(self.from, self.to) else { return false };
-        self.route = route;
-        true
+        if game.planned_mover(self.from).as_ref() != Some(&self.mover) { return false; }
+        if self.route.turn_ends.len() == 1 && !legal.contains(&self.action()) { return false; }
+        self.waiting() || self.rebuild(game, legal)
     }
 }
 
@@ -73,7 +71,7 @@ impl PlannedAction {
     }
 
     fn touches(&self, at: Hex) -> bool {
-        self.origin() == at || self.movement().is_some_and(|plan| plan.to == at)
+        self.origin() == at || self.movement().is_some_and(|plan| plan.stops_at(at))
             || matches!(self, Self::Attack { preview, .. } if preview.choice.to == at)
     }
 
@@ -82,7 +80,8 @@ impl PlannedAction {
             Self::Move(plan) => plan.refresh(game, legal),
             Self::Placement(plan) => legal.contains(&plan.action()),
             Self::Attack { approach: Some(plan), preview, .. } => {
-                plan.refresh(game, legal) && preview.matches_from(game, plan.from)
+                plan.refresh(game, legal) && plan.first_stop() == preview.choice.from
+                    && preview.matches_from(game, plan.from)
             }
             Self::Attack { approach: None, preview, .. } => {
                 legal.contains(&Action::Attack(preview.choice)) && preview.matches_current(game)
@@ -115,6 +114,7 @@ pub struct Whiteboard {
     orders: Vec<PlannedAction>,
     turn: Option<Turn>,
     batch: Option<AfterMoves>,
+    later: std::collections::BTreeMap<usize, Vec<PlannedMove>>,
 }
 
 #[derive(Clone,Copy, PartialEq, Eq)]
@@ -181,8 +181,14 @@ impl Whiteboard {
     }
 
     pub fn take_action(&mut self, selected: Option<Hex>, hovered: Option<Hex>) -> Option<Execution> {
-        if self.is_empty() { return None; }
-        let index = self.target(selected, hovered).unwrap_or(0);
+        let index = [selected, hovered].into_iter().flatten()
+            .find_map(|at| self.orders.iter().position(|order| order.ready() && order.touches(at)))
+            .or_else(|| self.orders.iter().position(PlannedAction::ready))?;
+        if let PlannedAction::Move(plan) = &mut self.orders[index] && plan.route.turn_ends.len() > 1 {
+            let action = plan.action();
+            plan.defer_remainder();
+            return Some(Execution::single(action));
+        }
         Some(self.orders.remove(index).execute())
     }
 
@@ -201,7 +207,7 @@ impl Whiteboard {
             _ => None,
         };
         if turn != self.turn {
-            *self = Self { turn, ..Self::default() };
+            self.change_turn(turn, game, legal);
             return;
         }
         let previous = self.orders.len();
@@ -220,14 +226,13 @@ impl Whiteboard {
 
 impl Session<'_> {
     fn planned_move(&self, from: Hex, to: Hex) -> Option<PlannedMove> {
-        if !self.whiteboard.active || !self.legal_actions().contains(&Action::Move { from, to })
-            || self.whiteboard.placements().any(|order| order.to == to)
-            || self.whiteboard.moves().any(|other| other.from != from && other.to == to) {
+        if !self.whiteboard.active { return None; }
+        let plan = PlannedMove::new(&self.game, self.legal_actions(), from, to)?;
+        if self.whiteboard.placements().any(|order| plan.stops_at(order.to))
+            || self.whiteboard.moves().any(|other| other.from != from && plan.conflicts(other)) {
             return None;
         }
-        let route = self.game.move_preview(from, to)?;
-        let mover = self.game.planned_mover(from)?;
-        Some(PlannedMove { mover, from, to, route })
+        Some(plan)
     }
 
     pub fn plan_move(&mut self, from: Hex, to: Hex) -> bool {
@@ -245,6 +250,7 @@ impl Session<'_> {
             None
         } else {
             let Some(plan) = self.planned_move(route.origin, route.staging) else { return false };
+            if plan.first_stop() != route.staging { return false; }
             Some(plan)
         };
         self.whiteboard.store(PlannedAction::Attack { approach, preview: preview.clone(), advancement });

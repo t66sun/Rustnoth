@@ -847,7 +847,7 @@ impl<'rules> Battlefield<'rules> {
         unit_visible: impl Fn(Hex) -> bool,
     ) -> Result<Vec<Hex>, MoveError> {
         self.walk_steps_in_view(active_side, from, to, movement_cost, hit_chance, is_enemy,
-            terrain_known, unit_visible, &[])
+            terrain_known, unit_visible, &[], None)
             .map(|steps| steps.into_iter().map(|(hex, _)| hex).collect())
     }
 
@@ -863,10 +863,11 @@ impl<'rules> Battlefield<'rules> {
         terrain_known: impl Fn(Hex) -> bool,
         unit_visible: impl Fn(Hex) -> bool,
         villages: &[Hex],
+        refill: Option<u32>,
     ) -> Result<Vec<(Hex, u32)>, MoveError> {
         self.search_walking_map(
             active_side, from, movement_cost, is_enemy, terrain_known, unit_visible,
-            |moves, tile_at| walk_route::find(from, to, moves, villages, |hex| {
+            |moves, tile_at| walk_route::find(from, to, moves, refill, villages, |hex| {
                 let (tile, terrain) = tile_at(hex)?;
                 Some((tile, hit_chance(terrain)))
             }),
