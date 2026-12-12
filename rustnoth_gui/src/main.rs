@@ -692,17 +692,6 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 teleport_from = Some(at).filter(|_| session.observation()
                     .is_some_and(|view| view.units.iter().any(|unit| unit.position == at)));
             }
-            Some(map_menus::Command::CreateUnit(at)) => {
-                if let Some(view) = session.observation()
-                    && let Some(choice) = recruit_dialog::create(&data, view.side, &mut locale).await
-                    && session.debug_create(at, &choice)?
-                {
-                    selection.clear();
-                    if let Some(view) = session.observation() { art.load(view, &data.assets, &session); }
-                }
-                next_frame().await;
-                continue;
-            }
             Some(command @ (map_menus::Command::ChangeSide(at) | map_menus::Command::KillUnit(at))) => {
                 let changed = if matches!(command, map_menus::Command::KillUnit(_)) {
                     session.debug_kill(at)?
@@ -1196,6 +1185,18 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                     .map(|line| render::draw_dialogue(line, &data.assets, art, dialogue_page))
             },
         );
+        // The picker captures the battlefield drawn above as its backdrop.
+        if let Some(map_menus::Command::CreateUnit(at)) = board_command {
+            if let Some(view) = session.observation()
+                && let Some(choice) = recruit_dialog::create(&data, view.side, &mut locale).await
+                && session.debug_create(at, &choice)?
+            {
+                selection.clear();
+                if let Some(view) = session.observation() { art.load(view, &data.assets, &session); }
+            }
+            next_frame().await;
+            continue;
+        }
         if let Some(destination) = quit {
             if title_screen::confirm_quit(&data.wesnoth_root, &locale).await? {
                 return Ok(match destination {
