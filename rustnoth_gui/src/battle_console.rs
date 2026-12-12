@@ -4,6 +4,15 @@ use engine_lite::observation::Observation;
 use macroquad::prelude::*;
 use rustnoth_gui::layout::BoardLayout;
 
+// Like game_config::debug, the switch lasts for the running game process.
+thread_local! {
+    static DEBUG_MODE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) fn debug_enabled() -> bool {
+    DEBUG_MODE.get()
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Reply {
     Text(String),
@@ -17,7 +26,9 @@ pub(super) enum Reply {
 // The keys are also the names printed by :help. Keep their native alphabetical order.
 const COMMANDS: &[(&str, &str, &str)] = &[
     ("clear", "", "Clear chat history."),
+    ("debug", "", "Turn debug mode on."),
     ("help", "", "Available commands list and command-specific help. Use \"help all\" to include currently unavailable commands."),
+    ("nodebug", "", "Turn debug mode off."),
     ("quit", "q!", "Quit game."),
     ("save", "w", "Save game."),
     ("save_quit", "wq", "Save and quit."),
@@ -43,7 +54,9 @@ fn help(argument: &str, locale: &Locale) -> String {
         }
         return text;
     }
-    let list = COMMANDS.iter().map(|c| c.0).collect::<Vec<_>>().join("; ");
+    let list = COMMANDS.iter().map(|c| c.0)
+        .filter(|cmd| *cmd != "nodebug" || argument == "all" || debug_enabled())
+        .collect::<Vec<_>>().join("; ");
     let overview = locale.game("Available commands $flags_description:\n$list_of_commands")
         .replace(" $flags_description", "").replace("$flags_description", "").replace("$list_of_commands", &list);
     let hint = locale.game("Type $help_command <command> for more info.").replace("$help_command", "help");
@@ -79,6 +92,14 @@ pub(super) fn dispatch(line: &str, locale: &Locale) -> Reply {
     let argument = rest.trim();
     match find(cmd).map(|c| c.0) {
         Some("clear") => Reply::Clear,
+        Some("debug") => {
+            DEBUG_MODE.set(true);
+            Reply::Text(format!("<debug> {}", locale.game("Debug mode activated!")))
+        }
+        Some("nodebug") => {
+            DEBUG_MODE.set(false);
+            Reply::Text(format!("<nodebug> {}", locale.game("Debug mode deactivated!")))
+        }
         Some("quit") => Reply::Quit,
         Some(name @ ("save" | "save_quit")) => Reply::Save { name: argument.into(), quit: name == "save_quit" },
         Some("show_coordinates") => Reply::Coordinates,
@@ -126,6 +147,18 @@ pub(super) fn draw_hex_reports(art: &mut render::BoardArt, layout: &BoardLayout,
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn debug_commands_enable_and_disable_the_local_unit_menu() {
+        let locale = Locale::default();
+        assert!(!debug_enabled());
+        assert!(matches!(dispatch("help", &locale), Reply::Text(s) if !s.contains("nodebug")));
+        assert!(matches!(dispatch("help all", &locale), Reply::Text(s) if s.contains("nodebug")));
+        assert_eq!(dispatch("debug", &locale), Reply::Text("<debug> Debug mode activated!".into()));
+        assert!(debug_enabled());
+        assert!(matches!(dispatch("help", &locale), Reply::Text(s) if s.contains("nodebug")));
+        assert_eq!(dispatch("nodebug", &locale), Reply::Text("<nodebug> Debug mode deactivated!".into()));
+        assert!(!debug_enabled());
+    }
     #[test]
     fn command_line_recognizes_colon_key_and_executes_wesnoth_local_commands() {
         use KeyCode::*;
