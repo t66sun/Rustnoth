@@ -132,6 +132,10 @@ impl Whiteboard {
         })
     }
 
+    pub(super) fn has_order_for(&self, at: Hex) -> bool {
+        self.orders.iter().any(|order| order.origin() == at)
+    }
+
     pub fn moves(&self) -> impl Iterator<Item = &PlannedMove> {
         self.orders.iter().filter_map(PlannedAction::movement)
     }
