@@ -5,6 +5,39 @@ use crate::{board::UnitState, hex::Hex, recruit_hexes};
 use super::{Action, FixedMatch, MatchError, supports_unit};
 
 impl FixedMatch<'_> {
+    /// A right-click on a recruiting leader selects the first free castle hex.
+    /// Even on shared castles, only this leader's own offers apply.
+    pub fn leader_recruitment<'a>(
+        &self,
+        view: &crate::observation::Observation,
+        at: Hex,
+        offers: impl Iterator<Item = &'a Action>,
+    ) -> Option<(Hex, Vec<Action>)> {
+        let side = view.side;
+        if !matches!(self.state, super::MatchState::Playing(turn) if turn.side == side)
+            || !view.units.iter().any(|u| u.position == at && u.side == side && u.can_recruit) {
+            return None;
+        }
+        let leader = self.scenario.board.unit_at(at)?;
+        let known = |hex| matches!(self.visibility_at(side, hex),
+            Some(crate::visibility::HexVisibility::Visible | crate::visibility::HexVisibility::Fogged));
+        let mut by_tile = std::collections::BTreeMap::<Hex, Vec<&Action>>::new();
+        for action in offers {
+            if let Action::Recruit { to, .. } | Action::Recall { to, .. } = action {
+                by_tile.entry(*to).or_default().push(action);
+            }
+        }
+        let to = self.leader_castle(at, known, |hex| !by_tile.contains_key(&hex)).into_iter().next()?;
+        let choices: Vec<_> = by_tile.remove(&to)?.into_iter().filter(|action| match action {
+            Action::Recruit { unit_type, .. } => self.scenario.sides[side - 1].recruits.contains(unit_type)
+                || leader.extra_recruits.iter().any(|id| id == unit_type),
+            Action::Recall { unit_id, .. } => self.scenario.board.recall_roster(side).iter()
+                .any(|v| v.id.as_ref() == Some(unit_id) && leader.can_recall_unit(v)),
+            _ => false,
+        }).cloned().collect();
+        (!choices.is_empty()).then_some((to, choices))
+    }
+
     /// With an empty reserve, Wesnoth still offers Recall on the player's recruiting castles.
     pub fn empty_recall_sites(&self, view: &crate::observation::Observation) -> Option<BTreeSet<Hex>> {
         if !matches!(self.state, super::MatchState::Playing(turn) if turn.side == view.side)

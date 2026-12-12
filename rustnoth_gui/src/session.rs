@@ -637,6 +637,13 @@ impl<'rules> Session<'rules> {
         self.empty_recall_sites.as_ref()
     }
 
+    pub fn leader_recruitment(&self, at: Hex) -> Option<(Hex, Vec<Action>)> {
+        if self.whiteboard.active && self.whiteboard.moves().any(|plan| plan.from == at) {
+            return None;
+        }
+        self.game.leader_recruitment(self.observation()?, at, self.castle_actions())
+    }
+
     pub fn apply(&mut self, action: Action) -> Result<MatchState, MatchError> {
         self.apply_with_advancement(action, None)
     }
