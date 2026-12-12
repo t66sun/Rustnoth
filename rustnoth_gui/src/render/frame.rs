@@ -236,7 +236,7 @@ pub fn draw(
     }
     let s = frame.scale;
     if s <= 0.0 { return; }
-    draw_reports(frame, state, observation, movement.session.economy(), art);
+    draw_reports(frame, state, observation, movement.session, art);
     art.frame.clock.draw(frame, art.dialogue_font.as_ref(), #[cfg(windows)] art.dialogue_text.renderer());
     paint(&art.frame.minimap[usize::from(frame.compact)], frame.minimap_frame);
     if let Some(view) = observation {
@@ -281,7 +281,9 @@ pub fn draw(
     }
 }
 
-fn draw_reports(frame: &BattlefieldFrame, state: MatchState, view: Option<&Observation>, economy: Option<engine_lite::income::EconomyReport>, art: &mut BoardArt) {
+fn draw_reports(frame: &BattlefieldFrame, state: MatchState, view: Option<&Observation>,
+    session: &rustnoth_gui::session::Session<'_>, art: &mut BoardArt) {
+    let economy = session.economy();
     let s = frame.scale;
     let rect = |x, w| Rect::new(x * s, 3.0 * s, w * s, 20.0 * s);
     let narrow = frame.compact;
@@ -308,7 +310,8 @@ fn draw_reports(frame: &BattlefieldFrame, state: MatchState, view: Option<&Obser
     text_in(&art.font, &status, rect(text_x, icons[0] - text_x - 6.0), 15, TEXT, false);
     if let (Some(view), Some(economy)) = (view, economy) {
         let units = view.units.iter().filter(|unit| unit.side == view.side).count();
-        let values = [view.gold.map(|v| v.to_string()), Some(format!("{}/{}",economy.villages,economy.known_villages)),
+        let gold = view.gold.map(|amount| (amount - session.whiteboard.reserved_gold()).to_string());
+        let values = [gold, Some(format!("{}/{}",economy.villages,economy.known_villages)),
             Some(units.to_string()), Some(format!("{} ({})",economy.expenses,economy.upkeep)), Some(economy.income.to_string())];
         for (index, value) in values.into_iter().enumerate() {
             if let Some(value) = value {

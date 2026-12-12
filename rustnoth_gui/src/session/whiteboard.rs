@@ -1,5 +1,7 @@
 //! Unexecuted orders belong to the local player for the current turn.
 use super::Session;
+mod placement;
+pub use placement::PlannedPlacement;
 use engine_lite::{
     board::AttackChoice,
     fixed_match::{
@@ -32,6 +34,7 @@ impl PlannedMove {
 
 enum PlannedAction {
     Move(PlannedMove),
+    Placement(PlannedPlacement),
     Attack {
         approach: Option<PlannedMove>,
         preview: AttackPreview,
@@ -56,6 +59,7 @@ impl PlannedAction {
     fn movement(&self) -> Option<&PlannedMove> {
         match self {
             Self::Move(plan) => Some(plan),
+            Self::Placement(_) => None,
             Self::Attack { approach, .. } => approach.as_ref(),
         }
     }
@@ -63,6 +67,7 @@ impl PlannedAction {
     fn origin(&self) -> Hex {
         match self {
             Self::Move(plan) => plan.from,
+            Self::Placement(plan) => plan.to,
             Self::Attack { approach, preview, .. } => approach.as_ref().map_or(preview.choice.from, |plan| plan.from),
         }
     }
@@ -75,6 +80,7 @@ impl PlannedAction {
     fn refresh(&mut self, game: &FixedMatch<'_>, legal: &[Action]) -> bool {
         match self {
             Self::Move(plan) => plan.refresh(game, legal),
+            Self::Placement(plan) => legal.contains(&plan.action()),
             Self::Attack { approach: Some(plan), preview, .. } => {
                 plan.refresh(game, legal) && preview.matches_from(game, plan.from)
             }
@@ -87,6 +93,7 @@ impl PlannedAction {
     fn execute(self) -> Execution {
         match self {
             Self::Move(plan) => Execution::single(plan.action()),
+            Self::Placement(plan) => Execution::single(plan.action()),
             Self::Attack { approach: Some(plan), preview, advancement } => Execution {
                 action: plan.action(),
                 after_walk: Some((preview, advancement)),
@@ -130,7 +137,7 @@ impl Whiteboard {
     pub fn attacks(&self) -> impl Iterator<Item = AttackChoice> + '_ {
         self.orders.iter().filter_map(|order| match order {
             PlannedAction::Attack { preview, .. } => Some(preview.choice),
-            PlannedAction::Move(_) => None,
+            PlannedAction::Move(_) | PlannedAction::Placement(_) => None,
         })
     }
 
@@ -185,7 +192,15 @@ impl Whiteboard {
             return;
         }
         let previous = self.orders.len();
-        self.orders.retain_mut(|plan| plan.refresh(game, legal));
+        let mut reserved = 0;
+        self.orders.retain_mut(|order| {
+            if !order.refresh(game, legal) { return false; }
+            if let PlannedAction::Placement(plan) = order {
+                if !plan.affordable(game, reserved) { return false; }
+                reserved += plan.cost;
+            }
+            true
+        });
         if self.orders.len() != previous { self.stop_batch(); }
     }
 }
@@ -193,6 +208,7 @@ impl Whiteboard {
 impl Session<'_> {
     fn planned_move(&self, from: Hex, to: Hex) -> Option<PlannedMove> {
         if !self.whiteboard.active || !self.legal_actions().contains(&Action::Move { from, to })
+            || self.whiteboard.placements().any(|order| order.to == to)
             || self.whiteboard.moves().any(|other| other.from != from && other.to == to) {
             return None;
         }

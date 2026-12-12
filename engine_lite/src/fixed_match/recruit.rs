@@ -138,6 +138,14 @@ impl FixedMatch<'_> {
         (cost <= self.gold[index] && supports_unit(unit)).then_some(cost)
     }
 
+    /// Quote an offered recruit against the current side's uncommitted gold.
+    /// The ordinary recruit action alone rolls traits and charges the treasury.
+    pub fn planned_recruit_cost(&self, unit_type: &str, reserved: i64) -> Option<i64> {
+        let super::MatchState::Playing(turn) = self.state else { return None };
+        let cost = self.recruit_cost(turn.side, unit_type)?;
+        (cost <= self.gold[turn.side - 1].saturating_sub(reserved)).then_some(cost)
+    }
+
     fn leader_castle(
         &self,
         leader: Hex,

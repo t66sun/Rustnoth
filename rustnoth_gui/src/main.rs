@@ -513,7 +513,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             session.observation().is_some(),
             session.observation().is_some_and(|view| view.units.iter().any(|unit| unit.side == view.side)),
             session.observation().and_then(|v| map_menus::next_unit(v, selection.unit())).is_some(),
-            session.legal_actions(),
+            session.castle_actions(),
         );
         if session.can_undo_tutorial_move() || data.lesson.as_ref().and_then(|lesson| lesson.undo_from(&session)).is_some()
             || data.lesson.is_none() && session.can_undo_move() {
@@ -535,7 +535,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             commands.extend([map_menus::Command::MovePlanUp, map_menus::Command::MovePlanDown]);
         }
         if session.observation().is_some() { commands.push(map_menus::Command::LabelSettings); }
-        if let Some(sites) = session.empty_recall_sites() {
+        if !session.whiteboard.active && let Some(sites) = session.empty_recall_sites() {
             map_menus::empty_recall_commands(&mut commands, hovered, sites);
         }
         let described = session.observation().and_then(|view| {
@@ -544,7 +544,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         let terrain_command = session.observation().and_then(|view| map_menus::terrain_command(hovered, &view.tiles));
         if menu.is_none() {
             if let Some(target) = hovered {
-                map_menus::castle_commands(&mut commands, target, session.legal_actions());
+                map_menus::castle_commands(&mut commands, target, session.castle_actions());
                 for (index, _, label, image) in session.scenario_menu(target) {
                     top_art.prepare_scenario(index, label, image, &data.assets, &data.wesnoth_root,
                         &mut locale, art.font.as_ref());
@@ -580,10 +580,6 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             };
             turn_history.commands(round, &mut commands);
             commands.push(map_menus::Command::SaveLoadHelp);
-        }
-        if session.whiteboard.active {
-            commands.retain(|c| !matches!(c, map_menus::Command::Recruit | map_menus::Command::Recall
-                | map_menus::Command::RecruitAt(_) | map_menus::Command::RecallAt(_)));
         }
         top_art.prepare(&commands, &locale, art.font.as_ref());
         // Finish the selected attack before accepting another order or ending a batch.
@@ -748,7 +744,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             Some(cmd @ (map_menus::Command::Recruit | map_menus::Command::RecruitAt(_) | map_menus::Command::Recall | map_menus::Command::RecallAt(_))) => {
                 let target = match cmd {
                     map_menus::Command::RecruitAt(hex) | map_menus::Command::RecallAt(hex) => Some(hex),
-                    _ => map_menus::destination(cmd, session.legal_actions(),
+                    _ => map_menus::destination(cmd, session.castle_actions(),
                         if keyboard_order { hovered.or(selection.unit()) } else { selection.unit() }),
                 };
                 if let Some(view) = session.observation()
@@ -954,8 +950,15 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                     action: Action::Attack(row.choice),
                 }).collect();
                 menu::Menu::new(position, options, |_| session.advancement_choices(plan.origin))
-            } else if movement.is_some() || session.whiteboard.active {
+            } else if movement.is_some() {
                 None
+            } else if session.whiteboard.active {
+                if selection.unit().is_none() && session.whiteboard.can_place_at(position) {
+                    let mut options = options_at(&selection, position, observation, session.legal_actions(),
+                        &data.assets, |id| session.recall_info(id));
+                    options.retain(|option| matches!(option.action, Action::Recruit { .. }));
+                    menu::Menu::new(position, options, |_| Vec::new())
+                } else { None }
             } else {
                 menu::Menu::new(
                     position,
@@ -1346,7 +1349,19 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             && let Some(view) = session.observation()
             && let Some(choices) = menu.take()
         {
-            match recruit_dialog::show(&data, choices.options(), view.side).await {
+            let side = view.side;
+            match recruit_dialog::show(&data, choices.options(), side).await {
+                recruit_dialog::Result::Recruit(Action::Recruit { ref unit_type, .. })
+                    if !session.can_pay_recruit(unit_type) => {
+                    let reason = locale.game("At this point in your plan, you will not have enough gold to recruit this unit.");
+                    turn_notice::over_board(&data.wesnoth_root, art.font.as_ref(), reason).await;
+                }
+                recruit_dialog::Result::Recruit(action) if session.whiteboard.active => {
+                    if session.plan_recruit(action) {
+                        selection.clear();
+                        art.load_placements(&session.whiteboard, side, &data.assets);
+                    }
+                }
                 recruit_dialog::Result::Recruit(action) => confirmed_action = Some(action),
                 recruit_dialog::Result::Recall => menu = choices.into_recall(),
                 recruit_dialog::Result::Cancel => {}
