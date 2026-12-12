@@ -2,6 +2,9 @@
 use super::*;
 use crate::visibility::HexVisibility;
 
+mod continuation;
+pub use continuation::PlannedPosition;
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct MovePreview {
     /// Terrain movement cost on each step, including the origin.
@@ -35,6 +38,10 @@ impl FixedMatch<'_> {
             return None;
         }
         let route = self.planned_route(turn.side, from, to).ok()?;
+        self.describe_route(turn, from, to, route)
+    }
+
+    fn describe_route(&self, turn: Turn, from: Hex, to: Hex, route: Vec<(Hex, u32)>) -> Option<MovePreview> {
         let board = &self.scenario.board;
         let unit = board.unit_at(from)?;
         let map = board.map();

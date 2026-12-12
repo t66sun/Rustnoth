@@ -486,12 +486,26 @@ impl<'rules> Session<'rules> {
     }
 
     pub fn action_hints(&self, selected: Option<Hex>) -> Ref<'_, ActionHints> {
-        self.action_hints.borrow_mut().update(selected, &self.legal_actions);
+        if !self.action_hints.borrow().is_current(selected) {
+            let mut extra = Vec::new();
+            if let Some(from) = selected && let Some(position) = self.planned_position(from) {
+                extra.extend(self.game.followup_destinations(position).into_iter()
+                    .filter(|&to| self.whiteboard.available_for_followup(position, to))
+                    .map(|to| Action::Move { from, to }));
+            }
+            self.action_hints.borrow_mut().update(selected, self.legal_actions.iter().chain(&extra));
+        }
         self.action_hints.borrow()
     }
 
+    fn planned_position(&self, from: Hex) -> Option<engine_lite::fixed_match::move_preview::PlannedPosition> {
+        if !self.whiteboard.ghost_at(from) { return None; }
+        self.whiteboard.projected(&self.game, from)
+    }
+
     pub fn track_pointer(&mut self, endpoints: Option<(Hex, Hex)>, allow_move_attack: bool) {
-        self.attack_cursor.update(endpoints, allow_move_attack, self.observation.as_ref(), &self.legal_actions, &self.game);
+        let position = endpoints.and_then(|(from, _)| self.planned_position(from));
+        self.attack_cursor.update(endpoints, allow_move_attack, self.observation.as_ref(), &self.legal_actions, &self.game, position);
         let route = self.hovered_attack().map(|plan| (plan.origin, plan.staging)).or(endpoints);
         self.track_hovered_move(route);
     }
@@ -504,6 +518,10 @@ impl<'rules> Session<'rules> {
         if self.hovered_move == endpoints { return; }
         self.hovered_move = endpoints;
         self.route = endpoints.and_then(|(from, to)| {
+            if let Some(position) = self.planned_position(from) {
+                if !self.whiteboard.available_for_followup(position, to) { return None; }
+                return self.game.followup_preview(position, to);
+            }
             if !self.legal_actions.contains(&Action::Move { from, to }) { return None; }
             self.game.move_preview(from, to)
         });

@@ -1,4 +1,5 @@
 //! Unexecuted orders belong to the local player for the current turn.
+mod continuation;
 use super::Session;
 use engine_lite::{
     board::AttackChoice,
@@ -127,8 +128,9 @@ impl Whiteboard {
     }
 
     fn store(&mut self, order: PlannedAction) {
-        if let Some(existing) = self.orders.iter_mut().find(|other| other.origin() == order.origin()) {
-            *existing = order;
+        if let Some(index) = self.orders.iter().position(|other| other.origin() == order.origin()) {
+            self.discard(index);
+            self.orders.insert(index, order);
         } else {
             self.orders.push(order);
         }
@@ -140,7 +142,7 @@ impl Whiteboard {
     }
 
     pub fn delete(&mut self, selected: Option<Hex>, hovered: Option<Hex>) {
-        if let Some(index) = self.target(selected, hovered) { self.orders.remove(index); }
+        if let Some(index) = self.target(selected, hovered) { self.discard(index); }
         else { self.orders.pop(); }
     }
 
@@ -149,13 +151,16 @@ impl Whiteboard {
     pub fn reorder(&mut self, at: Option<Hex>, earlier: bool) {
         let Some(index) = self.hovered_index(at) else { return };
         let next = if earlier { index.saturating_sub(1) } else { (index+1).min(self.orders.len()-1) };
-        self.orders.swap(index, next);
+        if self.first_dependency(index) != self.first_dependency(next) {
+            self.orders.swap(index, next);
+        }
     }
 
     pub fn take_action(&mut self, selected: Option<Hex>, hovered: Option<Hex>) -> Option<Execution> {
         if self.is_empty() { return None; }
         let index = self.target(selected, hovered).unwrap_or(0);
-        Some(self.orders.remove(index).execute())
+        let first = self.first_dependency(index);
+        Some(self.orders.remove(first).execute())
     }
 
     pub fn start_batch(&mut self, after: AfterMoves) { self.batch = Some(after); }
@@ -177,17 +182,32 @@ impl Whiteboard {
             return;
         }
         let previous = self.orders.len();
-        self.orders.retain_mut(|plan| plan.refresh(game, legal));
+        let mut invalidated = std::collections::HashSet::new();
+        for mut order in std::mem::take(&mut self.orders) {
+            let valid = !invalidated.contains(&order.origin()) && match self.projected(game, order.origin()) {
+                Some(position) => order.refresh_after(game, position),
+                None => order.refresh(game, legal),
+            };
+            if valid {
+                self.orders.push(order);
+            } else if let PlannedAction::Move(plan) = order {
+                invalidated.insert(plan.to);
+            }
+        }
         if self.orders.len() != previous { self.stop_batch(); }
     }
 }
 
 impl Session<'_> {
     fn planned_move(&self, from: Hex, to: Hex) -> Option<PlannedMove> {
-        if !self.whiteboard.active || !self.legal_actions().contains(&Action::Move { from, to })
+        if !self.whiteboard.active
             || self.whiteboard.moves().any(|other| other.from != from && other.to == to) {
             return None;
         }
+        if let Some(position) = self.whiteboard.projected(&self.game, from) {
+            return PlannedMove::followup(&self.game, position, from, to);
+        }
+        if !self.legal_actions().contains(&Action::Move { from, to }) { return None; }
         let route = self.game.move_preview(from, to)?;
         let mover = self.game.planned_mover(from)?;
         Some(PlannedMove { mover, from, to, route })
@@ -204,7 +224,11 @@ impl Session<'_> {
         let Some(route) = self.hovered_attack() else { return false };
         let Some(preview) = route.weapons.iter().find(|row| row.choice == choice) else { return false };
         let approach = if route.origin == route.staging {
-            if !self.legal_actions().contains(&Action::Attack(choice)) { return false; }
+            if !self.legal_actions().contains(&Action::Attack(choice))
+                && !self.whiteboard.projected(&self.game, route.origin)
+                    .is_some_and(|position| preview.matches_from(&self.game, position.origin())) {
+                return false;
+            }
             None
         } else {
             let Some(plan) = self.planned_move(route.origin, route.staging) else { return false };

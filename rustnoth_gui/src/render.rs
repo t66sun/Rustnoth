@@ -885,7 +885,8 @@ fn draw_board(view: &Observation, layout: &BoardLayout, art: &mut BoardArt, move
     foreground.for_each(draw_foreground);
     art.lighting.flat([0; 3]);
     for plan in plans.moves() {
-        let Some(unit) = view.units.iter().find(|u| u.position == plan.from && u.side == view.side) else { continue };
+        let source = plans.source_of(plan.from);
+        let Some(unit) = view.units.iter().find(|u| u.position == source && u.side == view.side) else { continue };
         let Some(sprite) = art.units.get(&unit.type_id).and_then(|s| s.get(&unit.side)).and_then(Option::as_ref) else { continue };
         let center = raised(&unit.type_id, plan.to, plan.to, 0.) + Vec2::splat(size * 0.5);
         if let Some(rect) = sprite_rect(center, sprite.size(), size, Some(viewport)) {
