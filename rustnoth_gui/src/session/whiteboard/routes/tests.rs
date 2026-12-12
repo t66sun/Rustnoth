@@ -45,6 +45,26 @@ type=Scout
 }
 
 #[test]
+fn planning_previews_a_single_step_ghost_before_the_destination_is_clicked() {
+    let bundle = lane("", "");
+    let mut session = Session::new(bundle.start(7, |_| unreachable!()).unwrap());
+    let endpoints = Some((at(0), at(1)));
+    session.track_pointer(endpoints, false);
+    assert!(session.hovered_move().is_some());
+    assert_eq!(session.whiteboard.ghost_routes(session.hovered_move()).count(), 0);
+
+    session.whiteboard.active = true;
+    session.track_pointer(endpoints, false);
+    let destinations: Vec<_> = session.whiteboard.ghost_routes(session.hovered_move())
+        .flat_map(|route| route.legs()).map(|leg| leg.last().unwrap().0).collect();
+    assert_eq!(destinations, [at(1)]);
+    assert!(session.whiteboard.is_empty());
+    assert!(session.plan_move(at(0), at(1)));
+    session.whiteboard.active = false;
+    assert_eq!(session.whiteboard.ghost_routes(session.hovered_move()).count(), 1);
+}
+
+#[test]
 fn only_the_current_leg_is_executable_and_the_owner_recovers_the_route_next_turn() {
     let bundle = lane("", "");
     let mut session = Session::new(bundle.start(7, |_| unreachable!()).unwrap());
