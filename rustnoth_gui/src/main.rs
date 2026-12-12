@@ -403,6 +403,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
     frame_trace::mark("session_created");
     if data.fresh_command_seeds { session.enable_fresh_command_seeds(); }
     let mut selection = Selection::default();
+    let mut teleport_from = None;
     let mut camera = BoardCamera::default();
     let mut minimap_drag = render::minimap::Drag::default();
     let speed = display_preferences::speed::Speed::load()?;
@@ -550,6 +551,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 {
                     commands.push(map_menus::Command::ChangeSide(target));
                     commands.push(map_menus::Command::KillUnit(target));
+                    commands.push(map_menus::Command::TeleportUnit(target));
                 }
                 for (index, _, label, image) in session.scenario_menu(target) {
                     top_art.prepare_scenario(index, label, image, &data.assets, &data.wesnoth_root,
@@ -569,7 +571,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             commands.push(map_menus::Command::DelayShroud(delayed));
             if delayed { commands.push(map_menus::Command::UpdateShroud); }
         }
-        let can_open_context = session.observation().is_some() && hovered.is_some() && selection.unit().is_none() && menu.is_none()
+        let can_open_context = session.observation().is_some() && hovered.is_some() && selection.unit().is_none() && teleport_from.is_none() && menu.is_none()
             && session.enemy_reach().is_none();
         let auto_objectives = !walking && session.has_objective_notice();
         if menu.is_none() && !session.has_computer_action() && let Some(view) = session.observation() {
@@ -643,7 +645,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             Some(map_menus::Command::Quit) => Some(quit::Destination::Title),
             Some(map_menus::Command::QuitDesktop) => Some(quit::Destination::Desktop),
             None if !modal_input && menu.is_none() && !save && describe.is_none() => {
-                if is_key_pressed(KeyCode::Escape) { Some(quit::Destination::Title) }
+                if teleport_from.is_none() && is_key_pressed(KeyCode::Escape) { Some(quit::Destination::Title) }
                 else { battle_dialogs.quit_shortcut() }
             }
             _ => None,
@@ -669,7 +671,15 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             if !input_blocked && menu.is_none() { map_menus::zoom_hotkey() } else { None }
         });
         let mut planned_action = None;
+        if board_command.is_some() || is_key_pressed(KeyCode::Escape) || is_mouse_button_pressed(MouseButton::Right) {
+            teleport_from = None;
+        }
         match board_command {
+            Some(map_menus::Command::TeleportUnit(at)) => {
+                selection.clear();
+                teleport_from = Some(at).filter(|_| session.observation()
+                    .is_some_and(|view| view.units.iter().any(|unit| unit.position == at)));
+            }
             Some(command @ (map_menus::Command::ChangeSide(at) | map_menus::Command::KillUnit(at))) => {
                 let changed = if matches!(command, map_menus::Command::KillUnit(_)) {
                     session.debug_kill(at)?
@@ -860,7 +870,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             art.load(view, &data.assets, &session);
             if let Some(walk) = ai_walk { art.start_observed_walk(walk, &data.assets); }
         }
-        let clicked = !input_blocked && !computer_acted && is_mouse_button_pressed(MouseButton::Left);
+        let mut clicked = !input_blocked && !computer_acted && is_mouse_button_pressed(MouseButton::Left);
         if data.lesson.is_none() && !input_blocked && !computer_acted && unit_command == Some(map_menus::Command::Disband) {
             menu = menu::Menu::disband(&session, |id| data.assets.unit_name(id).unwrap_or(id).to_owned());
             if menu.is_some() {
@@ -874,6 +884,12 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
         } else {
             None
         };
+        if clicked && let Some(from) = teleport_from.take() && let Some(to) = under_mouse {
+            clicked = false;
+            if session.debug_teleport(from, to)? && let Some(view) = session.observation() {
+                art.load(view, &data.assets, &session);
+            }
+        }
         let hovered = selection.unit().zip(under_mouse)
             .filter(|_| !computer_acted && menu.is_none());
         let allow_move_attack = !session.whiteboard.active && data.lesson.as_ref().is_none_or(tutorial::Lesson::permits_move_attack);
@@ -1116,7 +1132,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 global_time: session.global_time_of_day(),
                 route: session.hovered_move(),
                 hold_map_hover: camera.dragging(),
-                selected: selection.unit(),
+                selected: teleport_from.or(selection.unit()),
                 actions: session.legal_actions(),
                 message: message.as_deref(),
                 assets: &data.assets,

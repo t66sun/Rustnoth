@@ -52,6 +52,7 @@ pub(super) enum Command {
     Rename(Hex),
     ChangeSide(Hex),
     KillUnit(Hex),
+    TeleportUnit(Hex),
     SetLabel(Hex),
     ClearLabels,
     Disband,
@@ -106,6 +107,7 @@ impl Command {
             Self::Rename(_) => ("renameunit", "Rename Unit"),
             Self::ChangeSide(_) => ("changeside", "Change Side (Debug!)"),
             Self::KillUnit(_) => ("killunit", "Kill Unit (Debug!)"),
+            Self::TeleportUnit(_) => ("teleportunit", "Teleport Unit (Debug!)"),
             Self::Disband => ("", "Dismiss veteran"),
             Self::Undo => ("undo", "Undo"),
             Self::Redo => ("redo", "Redo"),
@@ -347,7 +349,7 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
             Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::StatusTable | Command::Statistics | Command::UnitList | Command::Turns(_) | Command::Save | Command::SaveReplay | Command::SaveMap | Command::ChatLog | Command::Quit | Command::QuitDesktop),
             Group::Turns(mode) => *c == Command::SaveLoadHelp || matches!(c, Command::GoTurn(m, _) if *m == mode),
             Group::Actions => matches!(c, Command::Planning(_) | Command::ExecutePlan | Command::ExecuteAllPlans | Command::DeletePlan | Command::NextUnit | Command::Speak | Command::EnterCommand | Command::Recruit | Command::Recall | Command::Undo | Command::Redo | Command::ShowEnemyMoves | Command::BestEnemyMoves | Command::DelayShroud(_) | Command::UpdateShroud | Command::LabelSettings),
-            Group::Context => matches!(c, Command::ExecutePlan | Command::DeletePlan | Command::MovePlanUp | Command::MovePlanDown | Command::Undo | Command::Redo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::Rename(_) | Command::ChangeSide(_) | Command::KillUnit(_) | Command::RecruitAt(_) | Command::RecallAt(_) | Command::Scenario(_, _) | Command::SetLabel(_) | Command::ClearLabels),
+            Group::Context => matches!(c, Command::ExecutePlan | Command::DeletePlan | Command::MovePlanUp | Command::MovePlanDown | Command::Undo | Command::Redo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::Rename(_) | Command::ChangeSide(_) | Command::KillUnit(_) | Command::TeleportUnit(_) | Command::RecruitAt(_) | Command::RecallAt(_) | Command::Scenario(_, _) | Command::SetLabel(_) | Command::ClearLabels),
         })
         .collect();
     if group == Group::Context {
@@ -358,7 +360,7 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
             Command::MovePlanUp => 5, Command::MovePlanDown => 6,
             Command::DescribeTerrain(_) => 7, Command::Describe(_) => 8,
             Command::Rename(_) => 9, Command::ChangeSide(_) => 12, Command::KillUnit(_) => 13,
-            Command::SetLabel(_) => 15, Command::ClearLabels => 16, _ => 10,
+            Command::TeleportUnit(_) => 14, Command::SetLabel(_) => 15, Command::ClearLabels => 16, _ => 10,
         });
         entries.extend(commands.iter().copied().filter(|c| matches!(c, Command::DelayShroud(_) | Command::UpdateShroud)));
     } else if group == Group::Actions {
