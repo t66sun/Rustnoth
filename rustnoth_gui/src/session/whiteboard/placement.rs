@@ -31,7 +31,7 @@ impl Whiteboard {
 
     pub fn can_place_at(&self, at: Hex) -> bool {
         !self.active || !self.placements().any(|plan| plan.to == at)
-            && !self.moves().any(|plan| plan.to == at)
+            && !self.moves().any(|plan| plan.stops_at(at))
     }
 }
 

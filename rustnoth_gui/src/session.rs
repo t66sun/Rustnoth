@@ -78,7 +78,7 @@ pub struct Session<'rules> {
     attack_cursor: crate::attack_route::Cursor,
     enemy_moves: enemy_moves::Display,
     pub whiteboard: whiteboard::Whiteboard,
-    hovered_move: Option<(Hex, Hex)>,
+    hovered_move: Option<(Hex, Hex, bool)>,
     route: Option<engine_lite::fixed_match::move_preview::MovePreview>,
     computer_action: Option<Action>,
     observation: Option<Observation>,
@@ -510,11 +510,17 @@ impl<'rules> Session<'rules> {
     }
 
     pub fn track_hovered_move(&mut self, endpoints: Option<(Hex, Hex)>) {
-        if self.hovered_move == endpoints { return; }
-        self.hovered_move = endpoints;
-        self.route = endpoints.and_then(|(from, to)| {
-            if !self.legal_actions.contains(&Action::Move { from, to }) { return None; }
-            self.game.move_preview(from, to)
+        let key = endpoints.map(|(from, to)| (from, to, self.whiteboard.active));
+        if self.hovered_move == key { return; }
+        self.hovered_move = key;
+        self.route = key.and_then(|(from, to, planning)| {
+            if self.legal_actions.contains(&Action::Move { from, to }) {
+                self.game.move_preview(from, to)
+            } else if planning && !self.legal_actions.is_empty() {
+                self.game.planning_preview(from, to)
+            } else {
+                None
+            }
         });
     }
 

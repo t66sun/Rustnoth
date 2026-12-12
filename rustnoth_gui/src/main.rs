@@ -531,9 +531,11 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 && !dialogue_open && !session.has_objective_notice() && after_walk.is_none();
             session.whiteboard.invert_while_held(invert, is_key_down(KeyCode::Tab));
             commands.push(map_menus::Command::Planning(session.whiteboard.active));
+            if session.whiteboard.has_ready() {
+                commands.extend([map_menus::Command::ExecuteAllPlans, map_menus::Command::ExecutePlan]);
+            }
             if !session.whiteboard.is_empty() {
-                commands.extend([map_menus::Command::ExecuteAllPlans, map_menus::Command::ExecutePlan,
-                    map_menus::Command::DeletePlan]);
+                commands.push(map_menus::Command::DeletePlan);
             }
         }
         let hovered = camera.hex_at(top_menu.target_point(Vec2::from(mouse_position()).to_array()));
@@ -1022,7 +1024,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 if attack_dialog.is_none() { menu = None; }
                 None
             } else if session.whiteboard.active {
-                if let Some(Action::Move { from, to }) = movement && session.plan_move(from, to) {
+                if let Some(from) = selection.unit() && session.plan_move(from, position) {
                     selection.clear();
                 }
                 None
@@ -1039,7 +1041,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             && under_mouse == Some(selected) && let Some(lesson) = &mut data.lesson {
             lesson.selected(selected, &mut session);
         }
-        if requested == Some(Action::EndTurn) && !session.whiteboard.is_empty() {
+        if requested == Some(Action::EndTurn) && session.whiteboard.has_ready() {
             session.whiteboard.start_batch(rustnoth_gui::session::whiteboard::AfterMoves::EndTurn);
             planned_action = session.whiteboard.next_batch_action();
             requested = None;

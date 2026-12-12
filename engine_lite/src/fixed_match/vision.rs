@@ -53,6 +53,12 @@ impl FixedMatch<'_> {
     }
 
     pub(super) fn planned_route(&self, side: usize, from: Hex, to: Hex) -> Result<Vec<(Hex, u32)>, MoveError> {
+        self.route_in_view(side, from, to, None)
+    }
+
+    pub(super) fn route_in_view(&self, side: usize, from: Hex, to: Hex, refill: Option<u32>)
+        -> Result<Vec<(Hex, u32)>, MoveError>
+    {
         let board = &self.scenario.board;
         let unit = board.unit_at(from).ok_or(MoveError::MissingUnit(from))?;
         let unit_type = unit.unit_type;
@@ -65,7 +71,7 @@ impl FixedMatch<'_> {
             |terrain| self.rules.walking_cost(unit, terrain),
             |terrain| unit_type.defense_overrides.hit_chance_with_fallback(self.rules.terrain, terrain, inherited),
             |other| sides[side - 1].is_enemy(&sides[other - 1]),
-            known, visible, &villages,
+            known, visible, &villages, refill,
         )
     }
 
