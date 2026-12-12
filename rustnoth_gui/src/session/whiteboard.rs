@@ -179,7 +179,8 @@ impl Whiteboard {
     pub fn reorder(&mut self, at: Option<Hex>, earlier: bool) {
         let Some(index) = self.hovered_index(at) else { return };
         let next = if earlier { index.saturating_sub(1) } else { (index+1).min(self.orders.len()-1) };
-        if self.first_dependency(index) != self.first_dependency(next) {
+        if self.first_dependency(index) != self.first_dependency(next)
+            && self.can_swap_placement(index.min(next), index.max(next)) {
             self.orders.swap(index, next);
         }
     }
@@ -189,6 +190,9 @@ impl Whiteboard {
             .find_map(|at| self.orders.iter().position(|order| order.ready() && order.touches(at)))
             .or_else(|| self.orders.iter().position(PlannedAction::ready))?;
         let index = self.first_dependency(index);
+        if self.orders[index].movement().is_some_and(|plan| self.leader_needed(plan.from)) {
+            return None;
+        }
         if let PlannedAction::Move(plan) = &mut self.orders[index] && plan.route.turn_ends.len() > 1 {
             let action = plan.action();
             plan.defer_remainder();
