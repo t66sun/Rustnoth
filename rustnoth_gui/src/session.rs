@@ -9,7 +9,7 @@ pub mod replay_audit;
 pub use action_hints::ActionHints;
 
 use engine_lite::{
-    fixed_match::{Action, FixedMatch, MatchError, MatchState, RecallInfo},
+    fixed_match::{Action, FixedMatch, MatchError, MatchState, RecallInfo, walk::{InterruptedMove, MoveOrder}},
     hex::Hex,
     observation::Observation,
     opponent::attack_or_approach,
@@ -575,24 +575,48 @@ impl<'rules> Session<'rules> {
 
     pub fn apply_recording_walk(&mut self, action: Action, attacker: Option<&str>, trace: Option<&mut Vec<Hex>>) -> Result<MatchState, MatchError> {
         let seed = self.live_seed(Some(&action));
-        self.apply_with_seed(action, attacker, trace, seed)
+        self.apply_with_seed(action, attacker, trace, seed, None)
     }
 
-    pub(crate) fn apply_with_seed(&mut self, action: Action, attacker: Option<&str>, trace: Option<&mut Vec<Hex>>, seed: Option<u32>) -> Result<MatchState, MatchError> {
+    pub fn interrupted_move(&self, from: Hex) -> Option<InterruptedMove> {
+        if self.dialogue().is_some() || self.computer_action.is_some() { return None; }
+        let view = self.observation()?;
+        if !view.units.iter().any(|unit| unit.position == from && unit.side == view.side) { return None; }
+        let interrupted = self.game.interrupted_move(from)?;
+        self.legal_actions.contains(&Action::Move { from, to: interrupted.destination }).then_some(interrupted)
+    }
+
+    pub fn apply_ordered_move(&mut self, from: Hex, to: Hex, order: MoveOrder, trace: &mut Vec<Hex>)
+        -> Result<MatchState, MatchError>
+    {
+        let action = Action::Move { from, to };
+        let seed = self.live_seed(Some(&action));
+        self.apply_with_seed(action, None, Some(trace), seed, Some(order))
+    }
+
+    pub(crate) fn apply_with_seed(&mut self, action: Action, attacker: Option<&str>, trace: Option<&mut Vec<Hex>>,
+        seed: Option<u32>, order: Option<MoveOrder>) -> Result<MatchState, MatchError> {
         if self.computer_action.is_some() || self.dialogue().is_some()
             || (action == Action::EndTurn && self.tutorial_end_turn_denial().is_some()) {
             return Err(MatchError::ActionUnavailable);
         }
-        let state = match (action.clone(), trace) {
-            (Action::Move { from, to }, Some(trace)) =>
-                self.game.with_command_seed(seed, |game| game.move_with_trace(from, to, trace))?,
-            (action, _) => self.commit(action, attacker, seed)?,
+        let state = match action {
+            Action::Move { from, to } if trace.is_some() || order.is_some() => {
+                self.last_combat = None;
+                let mut ignored = Vec::new();
+                self.game.with_command_seed(seed, |game| game.move_with_order(from, to, order, trace.unwrap_or(&mut ignored)))?
+            }
+            _ => self.commit(action.clone(), attacker, seed)?,
         };
         self.tutorial_undo = match (&action, self.game.take_tutorial_undo_print()) {
             (Action::Move { from, .. }, Some(text)) => Some((self.history.len(), *from, text)),
             _ => None,
         };
-        self.history.push(crate::save_replay::Event::Player(action, attacker.map(str::to_owned), seed));
+        use crate::save_replay::Event;
+        self.history.push(match (action, order) {
+            (Action::Move { from, to }, Some(order)) => Event::OrderedMove { from, to, order, seed },
+            (action, _) => Event::Player(action, attacker.map(str::to_owned), seed),
+        });
         self.redo = Default::default();
         self.refresh();
         Ok(state)
@@ -627,6 +651,78 @@ fn computer_choice(view: &Observation, actions: &[Action]) -> Action {
 mod tests {
     use super::*;
     use engine_lite::{board::AttackChoice, hex::Hex, scenario_bundle::Bundle};
+
+    #[test]
+    fn interrupted_move_replays_the_stop_and_continues_past_a_second_sighting() {
+        use crate::save_replay::Event;
+        let border = ["Xv"; 19].join(",");
+        let mut row = ["Gg"; 19];
+        row[0] = "Xv";
+        row[1] = "1 Gg";
+        row[13] = "2 Gg";
+        row[18] = "Xv";
+        let row = row.join(",");
+        let source = format!(r#"
+[terrain_type]
+id=flat
+string=Gg
+[/terrain_type]
+[units]
+[unit_type]
+id=Scout
+movement=9
+hitpoints=32
+[movement_costs]
+flat=1
+[/movement_costs]
+[/unit_type]
+[/units]
+[scenario]
+map_data="{border}
+{row}
+{border}"
+[side]
+side=1
+type=Scout
+fog=yes
+[/side]
+[side]
+side=2
+type=Scout
+fog=yes
+[unit]
+type=Scout
+x,y=15,1
+[/unit]
+[/side]
+[/scenario]"#);
+        let bundle = Bundle::parse(source.as_bytes()).unwrap();
+        let start = || Session::new(bundle.start(1, |_| unreachable!()).unwrap());
+        let at = |x| Hex { x, y: 0 };
+        let mut live = start();
+        live.enable_fresh_command_seeds();
+        live.live_command_seed = Some(|| 1234);
+        let mut path = Vec::new();
+        live.apply_recording_walk(Action::Move { from: at(0), to: at(6) }, None, Some(&mut path)).unwrap();
+        assert_eq!(path.last(), Some(&at(2)));
+        assert_eq!(live.interrupted_move(at(2)), Some(InterruptedMove { destination: at(6), enemies: 1, friends: 0 }));
+        assert!(live.interrupted_move(at(12)).is_none());
+        assert!(!live.observation().unwrap().units.iter().any(|u| u.position == at(14)));
+        let mut loaded = start();
+        Event::decode(&live.history()[0].encode()).unwrap().apply(&mut loaded).unwrap();
+        assert_eq!(loaded.interrupted_move(at(2)), live.interrupted_move(at(2)));
+        loaded.apply(Action::Move { from: at(2), to: at(6) }).unwrap();
+        assert!(loaded.interrupted_move(at(4)).is_some());
+
+        live.apply_ordered_move(at(2), at(6), MoveOrder::Continue, &mut path).unwrap();
+        assert_eq!(path, [at(2), at(3), at(4), at(5), at(6)]);
+        assert!(live.interrupted_move(at(6)).is_none());
+        assert!(live.observation().unwrap().units.iter().any(|u| u.position == at(14)));
+        let mut replay = start();
+        for command in live.history() { Event::decode(&command.encode()).unwrap().apply(&mut replay).unwrap(); }
+        assert_eq!(live.observation(), replay.observation());
+        assert_eq!(live.history(), replay.history());
+    }
 
     #[test]
     fn delayed_shroud_withholds_scouted_enemies_and_replays_the_players_updates() {

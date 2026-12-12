@@ -2,7 +2,7 @@
 use crate::session::Session;
 use engine_lite::{
     board::AttackChoice,
-    fixed_match::Action,
+    fixed_match::{Action, walk::MoveOrder},
     hex::Hex,
     wml::{Node, Value},
 };
@@ -13,6 +13,7 @@ pub enum Event {
     ScenarioMenu(Hex, String),
     Rename(Hex, String),
     Player(Action, Option<String>, Option<u32>),
+    OrderedMove { from: Hex, to: Hex, order: MoveOrder, seed: Option<u32> },
     Computer(Option<u32>),
     Dismiss,
     ObjectivesSeen,
@@ -36,12 +37,22 @@ pub fn invalid(reason: &str) -> io::Error {
 }
 
 impl Event {
+    pub fn movement(&self) -> Option<(Hex, Hex)> {
+        match *self {
+            Self::Player(Action::Move { from, to }, None, _) | Self::OrderedMove { from, to, .. } => Some((from, to)),
+            _ => None,
+        }
+    }
+
     pub fn apply(&self, session: &mut Session<'_>) -> Result<(), Box<dyn std::error::Error>> {
         match self {
             Self::ScenarioMenu(at, id) => session.activate_scenario_menu(*at, id)?,
             Self::Rename(position, name) if session.rename_unit(*position, name) => {}
             Self::Player(action, choice, seed) => {
-                session.apply_with_seed(action.clone(), choice.as_deref(), None, *seed)?;
+                session.apply_with_seed(action.clone(), choice.as_deref(), None, *seed, None)?;
+            }
+            Self::OrderedMove { from, to, order, seed } => {
+                session.apply_with_seed(Action::Move { from: *from, to: *to }, None, None, *seed, Some(*order))?;
             }
             Self::Computer(seed) if session.play_computer_with_seed(*seed)? => {}
             Self::Dismiss if session.dialogue().is_some() => session.dismiss_dialogue(),
@@ -56,7 +67,7 @@ impl Event {
 
     pub fn encode(&self) -> Node {
         let mut node = Node::default();
-        if let Self::Player(_, _, Some(seed)) | Self::Computer(Some(seed)) = self {
+        if let Self::Player(_, _, Some(seed)) | Self::Computer(Some(seed)) | Self::OrderedMove { seed: Some(seed), .. } = self {
             set(&mut node, "command_seed", seed);
         }
         let at = |n: &mut Node, x, y, p: Hex| {
@@ -64,6 +75,11 @@ impl Event {
             set(n, y, p.y)
         };
         let kind = match self {
+            Self::OrderedMove { from, to, order, .. } => {
+                at(&mut node, "x", "y", *from);
+                at(&mut node, "to_x", "to_y", *to);
+                match order { MoveOrder::Continue => "continue_move", MoveOrder::Planned => "planned_move" }
+            }
             Self::ScenarioMenu(position, id) => {
                 at(&mut node, "x", "y", *position);
                 set(&mut node, "id", id);
@@ -139,7 +155,7 @@ impl Event {
         };
         let kind = field("kind")?;
         let seed = match (node.attribute("command_seed"), node.attribute("attack_seed")) {
-            (Some(seed), None) if matches!(kind, "computer" | "attack" | "recruit" | "move") => Some(seed),
+            (Some(seed), None) if matches!(kind, "computer" | "attack" | "recruit" | "move" | "continue_move" | "planned_move") => Some(seed),
             (None, Some(seed)) if matches!(kind, "computer" | "attack") => Some(seed),
             (None, None) => None,
             _ => return Err(invalid("Unexpected seed on saved command")),
@@ -156,6 +172,11 @@ impl Event {
             "tutorial_undo_print" => return node.attributes.get("text").cloned().map(Self::TutorialUndoPrint)
                 .ok_or_else(|| invalid("Missing tutorial undo prompt")),
             "end_turn" => Action::EndTurn,
+            "continue_move" | "planned_move" => return Ok(Self::OrderedMove {
+                from: hex("x", "y")?, to: hex("to_x", "to_y")?,
+                order: if kind == "continue_move" { MoveOrder::Continue } else { MoveOrder::Planned },
+                seed,
+            }),
             "move" => Action::Move {
                 from: hex("x", "y")?,
                 to: hex("to_x", "to_y")?,

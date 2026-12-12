@@ -19,7 +19,11 @@ pub fn write_steps(
                 .ok_or_else(|| format!("step {}: desktop has no pending computer action", step + 1))?),
             _ => {
                 event.apply(session).map_err(|cause| format!("desktop event {event:?} after step {step}: {cause}"))?;
-                if let Event::Player(action, ..) = event { Some(action.clone()) } else { None }
+                match event {
+                    Event::Player(action, ..) => Some(action.clone()),
+                    Event::OrderedMove { from, to, .. } => Some(Action::Move { from: *from, to: *to }),
+                    _ => None,
+                }
             }
         };
         if let Some(action) = command {

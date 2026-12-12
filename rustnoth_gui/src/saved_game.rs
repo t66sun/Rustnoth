@@ -211,7 +211,7 @@ pub(super) fn load(slot: &Slot, root: &Path) -> Result<(BoardData, Players), Box
         match tag.as_str() {
             "step" => events.push(Event::decode(step)?),
             "redo" => match Event::decode(step)? {
-                movement @ Event::Player(engine_lite::fixed_match::Action::Move { .. }, None, _) => redo.push(movement),
+                movement if movement.movement().is_some() => redo.push(movement),
                 _ => return Err(invalid("Expected a move on the redo stack").into()),
             },
             "battle_training" if tutorial.is_none() && record.attribute("kind") == Some("campaign") =>

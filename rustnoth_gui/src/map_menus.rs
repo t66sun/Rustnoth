@@ -15,6 +15,7 @@ enum Group {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Command {
+    ContinueMove(Hex, Hex),
     Scenario(usize, Hex),
     Turns(Mode),
     GoTurn(Mode, i32),
@@ -66,6 +67,7 @@ impl Command {
     // The descriptions are msgids in the wesnoth-lib translation catalog.
     fn metadata(self) -> (&'static str, &'static str) {
         match self {
+            Self::ContinueMove(..) => ("continue", "Continue Interrupted Move"),
             Self::Scenario(_, _) => ("", ""),
             Self::Turns(Mode::Load) => ("menu-autosaves", "Load Turn..."),
             Self::Turns(Mode::Replay) => ("menu-quickreplay", "Replay Turn..."),
@@ -299,6 +301,8 @@ pub(super) fn order_shortcut(commands: &[Command], pressed: impl Fn(KeyCode) -> 
         Command::Speak
     } else if !shift && alt && !ctrl && !cmd && pressed(C) {
         Command::ChatLog
+    } else if plain && pressed(T) {
+        return commands.iter().copied().find(|c| matches!(c, Command::ContinueMove(..)));
     } else if plain && pressed(P) {
         *commands.iter().find(|c| matches!(c, Command::Planning(_)))?
     } else if plain && pressed(Y) {
@@ -343,12 +347,13 @@ fn items(group: Group, commands: &[Command]) -> Vec<Command> {
             Group::Menu => matches!(c, Command::Objectives | Command::Dialog(_) | Command::StatusTable | Command::Statistics | Command::UnitList | Command::Turns(_) | Command::Save | Command::SaveReplay | Command::SaveMap | Command::ChatLog | Command::Quit | Command::QuitDesktop),
             Group::Turns(mode) => *c == Command::SaveLoadHelp || matches!(c, Command::GoTurn(m, _) if *m == mode),
             Group::Actions => matches!(c, Command::Planning(_) | Command::ExecutePlan | Command::ExecuteAllPlans | Command::DeletePlan | Command::NextUnit | Command::Speak | Command::EnterCommand | Command::Recruit | Command::Recall | Command::Undo | Command::Redo | Command::ShowEnemyMoves | Command::BestEnemyMoves | Command::DelayShroud(_) | Command::UpdateShroud | Command::LabelSettings),
-            Group::Context => matches!(c, Command::ExecutePlan | Command::DeletePlan | Command::MovePlanUp | Command::MovePlanDown | Command::Undo | Command::Redo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::Rename(_) | Command::RecruitAt(_) | Command::RecallAt(_) | Command::Scenario(_, _) | Command::SetLabel(_) | Command::ClearLabels),
+            Group::Context => matches!(c, Command::ContinueMove(..) | Command::ExecutePlan | Command::DeletePlan | Command::MovePlanUp | Command::MovePlanDown | Command::Undo | Command::Redo | Command::DescribeTerrain(_) | Command::Describe(_) | Command::Rename(_) | Command::RecruitAt(_) | Command::RecallAt(_) | Command::Scenario(_, _) | Command::SetLabel(_) | Command::ClearLabels),
         })
         .collect();
     if group == Group::Context {
         entries.extend(Command::ZOOM);
         entries.sort_by_key(|c| match c {
+            Command::ContinueMove(..) => -2,
             Command::RecruitAt(_) => -1, Command::RecallAt(_) => 0, Command::Scenario(_, _) => 1, Command::Undo | Command::Redo => 2,
             Command::ExecutePlan => 3, Command::DeletePlan => 4,
             Command::MovePlanUp => 5, Command::MovePlanDown => 6,
@@ -667,6 +672,21 @@ mod tests {
         assert_eq!(described_unit(Some(hex), None, |_| false), None);
     }
 
+
+    #[test]
+    fn interrupted_move_heads_the_context_menu_and_only_uses_plain_t() {
+        let from = Hex { x: 2, y: 0 };
+        let resume = Command::ContinueMove(from, Hex { x: 6, y: 0 });
+        let commands = [Command::RecruitAt(from), Command::Describe(from), resume];
+        assert_eq!(items(Group::Context, &commands)[0], resume);
+        assert!(!items(Group::Actions, &commands).contains(&resume));
+        assert_eq!(resume.metadata(), ("continue", "Continue Interrupted Move"));
+        assert_eq!(order_shortcut(&commands, |key| key == KeyCode::T, |_| false), Some(resume));
+        for modifier in [KeyCode::LeftControl, KeyCode::RightShift, KeyCode::LeftAlt, KeyCode::RightSuper] {
+            assert_eq!(order_shortcut(&commands, |key| key == KeyCode::T, |key| key == modifier), None);
+        }
+        assert_eq!(order_shortcut(&commands[..2], |key| key == KeyCode::T, |_| false), None);
+    }
 
     #[test]
     fn planning_keys_match_the_available_whiteboard_orders_and_native_menu_order() {

@@ -170,6 +170,7 @@ pub struct FixedMatch<'data> {
     village_owners: BTreeMap<Hex, usize>,
     vision: Vec<VisibilityMask>,
     deferred_sight: BTreeSet<Hex>,
+    interrupted_moves: BTreeMap<u64, (Hex, walk::InterruptedMove)>,
     last_move_reversible: bool,
     presentation: Vec<(Vec<usize>, dialogue::Presentation)>,
     tutorial_print: Option<crate::wml::Node>,
@@ -222,6 +223,7 @@ impl<'data> FixedMatch<'data> {
             current_round: scenario.start_round,
             kill_stack: Vec::new(),
             deferred_sight: BTreeSet::new(),
+            interrupted_moves: BTreeMap::new(),
             statistics: Vec::new(),
             last_move_reversible: false,
             firing_enemies_defeated: false,
@@ -700,8 +702,7 @@ impl<'data> FixedMatch<'data> {
 
     /// Execute this side's movement once, recording the reached route for presentation.
     pub fn move_with_trace(&mut self, from: Hex, to: Hex, trace: &mut Vec<Hex>) -> Result<MatchState, MatchError> {
-        trace.clear();
-        self.step_with_choices(Action::Move { from, to }, None, None, None, Some(walk::Trace::Own(trace)))
+        self.move_with_order(from, to, None, trace)
     }
 
     fn step_with_choices(
@@ -767,6 +768,7 @@ impl<'data> FixedMatch<'data> {
                 self.scenario.board.disband(turn.side, &unit_id).ok_or(MatchError::InvalidDisband)?;
             }
             Action::EndTurn => {
+                self.interrupted_moves.clear();
                 self.commit_deferred_sight(turn.side);
                 let surviving_sides: BTreeSet<_> = self.surviving_sides().collect();
                 self.village_owners.retain(|_, side| surviving_sides.contains(side));
