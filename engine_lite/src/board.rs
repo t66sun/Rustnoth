@@ -468,6 +468,12 @@ impl<'rules> Battlefield<'rules> {
         self.units.get(&position)
     }
 
+    pub(crate) fn change_unit_side(&mut self, position: Hex, side: usize) {
+        if let Some(unit) = self.units.get_mut(&position) {
+            unit.side = side;
+        }
+    }
+
     pub(crate) fn rename_unit(&mut self, side: usize, position: Hex, name: &str) -> bool {
         let Some(unit) = self.units.get_mut(&position) else { return false };
         if !unit.renamable_by(side) { return false; }

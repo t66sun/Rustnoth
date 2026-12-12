@@ -541,6 +541,17 @@ impl<'rules> Session<'rules> {
         true
     }
 
+    pub fn debug_change_side(&mut self, at: Hex) -> Result<bool, MatchError> {
+        if self.computer_action.is_some() || self.dialogue().is_some() || !self.game.debug_change_side(at)? {
+            return Ok(false);
+        }
+        self.history.push(crate::save_replay::Event::ChangeSide(at));
+        self.redo = Default::default();
+        self.tutorial_undo = None;
+        self.refresh();
+        Ok(true)
+    }
+
     pub fn can_finish_attack(&self, preview: &engine_lite::fixed_match::attack_preview::AttackPreview) -> bool {
         self.legal_actions.contains(&Action::Attack(preview.choice)) && preview.matches_current(&self.game)
     }

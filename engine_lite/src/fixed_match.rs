@@ -48,6 +48,7 @@ pub mod enemy_moves;
 pub mod unit_report;
 pub mod status_table;
 pub mod statistics;
+mod debug;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Action {

@@ -2,6 +2,31 @@ use super::Session;
 use engine_lite::{fixed_match::{Action, MatchError}, hex::Hex, scenario_bundle::Bundle};
 
 const REVOLT: &str = "peasant_revolt_menu_option";
+
+#[test]
+fn change_side_cycles_a_visible_unit_and_replays_without_access_to_fog() {
+    use crate::save_replay::Event;
+    let map = format!("{MAP}[/scenario]");
+    let bundle = Bundle::parse(map.as_bytes()).unwrap();
+    let start = || Session::new(bundle.start(3, |_| unreachable!()).unwrap());
+    let mut live = start();
+    let hero = Hex { x: 0, y: 0 };
+    let enemy = Hex { x: 4, y: 0 };
+    assert!(!live.debug_change_side(enemy).unwrap());
+    assert!(live.history().is_empty());
+    let map = map.replace("fog=yes", "fog=no");
+    let visible = Bundle::parse(map.as_bytes()).unwrap();
+    let start_visible = || Session::new(visible.start(3, |_| unreachable!()).unwrap());
+    let mut live = start_visible();
+    let side = |s: &Session| s.observation().unwrap().units.iter().find(|u| u.position == hero).unwrap().side;
+    assert!(live.debug_change_side(hero).unwrap());
+    assert_eq!(side(&live), 2);
+    let mut loaded = start_visible();
+    Event::decode(&live.history()[0].encode()).unwrap().apply(&mut loaded).unwrap();
+    assert_eq!(side(&loaded), 2);
+    assert!(loaded.debug_change_side(hero).unwrap());
+    assert_eq!(side(&loaded), 1);
+}
 const MAP: &str = r#"
 [terrain_type]
 id=flat
