@@ -176,6 +176,7 @@ type=Fighter
         assert!(session.plan_attack(choice, None));
         assert_eq!(session.whiteboard.attacks().collect::<Vec<_>>(), [choice]);
         assert_eq!(session.whiteboard.moves().next().unwrap().to, staging);
+        assert_eq!(session.whiteboard.numbering().collect::<Vec<_>>(), [(1, staging)]);
         assert!(session.history().is_empty());
         assert!(session.statistics().unwrap().overall[0].chances.is_empty());
         assert!(session.observation().unwrap().units.iter().any(|unit| unit.position == origin));

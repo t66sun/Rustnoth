@@ -115,6 +115,14 @@ pub enum AfterMoves { Stop, EndTurn }
 impl Whiteboard {
     pub fn is_empty(&self) -> bool { self.orders.is_empty() }
 
+    /// The attack indicator is numbered at the attacker's staging hex.
+    pub fn numbering(&self) -> impl Iterator<Item = (usize, Hex)> + '_ {
+        self.orders.iter().enumerate().map(|(index, order)| {
+            let at = order.movement().map_or_else(|| order.origin(), |plan| plan.to);
+            (index + 1, at)
+        })
+    }
+
     pub fn moves(&self) -> impl Iterator<Item = &PlannedMove> {
         self.orders.iter().filter_map(PlannedAction::movement)
     }
@@ -268,13 +276,16 @@ type=Scout
         assert!(!session.plan_move(b,x));
         assert!(!session.plan_move(a,Hex{x:-1,y:0}));
         assert_eq!(session.whiteboard.orders.len(), 2);
+        assert_eq!(session.whiteboard.numbering().collect::<Vec<_>>(), [(1,x), (2,y)]);
         session.whiteboard.reorder(Some(y), true);
+        assert_eq!(session.whiteboard.numbering().collect::<Vec<_>>(), [(1,y), (2,x)]);
         assert_eq!(session.whiteboard.orders[0].origin(),b);
         session.whiteboard.reorder(Some(x), true);
         assert_eq!(session.whiteboard.moves().next().unwrap().route.steps.last().unwrap().0, x);
         assert!(has_unit(&session,a) && has_unit(&session,b) && !has_unit(&session,x));
         assert!(session.history().is_empty());
         session.whiteboard.delete(None,Some(x));
+        assert_eq!(session.whiteboard.numbering().collect::<Vec<_>>(), [(1,y)]);
         assert_eq!(session.whiteboard.orders[0].origin(),b);
         assert!(session.plan_move(a,x));
         session.whiteboard.active = false;
