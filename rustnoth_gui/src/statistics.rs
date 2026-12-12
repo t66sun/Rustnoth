@@ -1,5 +1,6 @@
 //! Current-side statistics from the original statistics_dialog.cfg.
 mod tooltip;
+mod units;
 use crate::{
     BoardData, dialog::{self, Backdrop}, render::{self, BoardArt, Label},
     title_screen::{self, ButtonBacking, button_canvas, locale::Locale},
@@ -82,6 +83,7 @@ pub(super) async fn show<'a>(data: &'a BoardData, current: &'a SideStatistics, s
     let arrows = ["short_arrow_ornate_left_25.png","short_arrow_ornate_left_25-active.png","short_arrow_ornate_left_25-pressed.png"]
         .map(|name| render::load_texture(&root.join("images/icons/arrows").join(name),None));
     let buttons = ButtonBacking::load(root)?;
+    let bar = title_screen::ListScrollbar::load(root)?;
     'selection: loop {
     let stats = if period == 0 { &total } else { levels[period-1].1 };
     let this_turn = period == levels.len();
@@ -118,7 +120,7 @@ pub(super) async fn show<'a>(data: &'a BoardData, current: &'a SideStatistics, s
     let mut choosing = false;
     let mut highlighted = period;
     let mut first = period.saturating_sub(11);
-    let mut detail_first = 0usize;
+    let mut unit_list = units::List::default();
     let mut tooltip = tooltip::Hover::default();
     let first_col = names.iter().map(|l| l.size.x+10.).fold(118.,f32::max);
     let stat_col = combat.iter().flatten().map(|cells| cells[0].size.x.max(cells[1].size.x+cells[2].size.x+15.)+10.).fold(127.,f32::max);
@@ -127,7 +129,8 @@ pub(super) async fn show<'a>(data: &'a BoardData, current: &'a SideStatistics, s
     next_frame().await;
     loop {
         let detail = &details[cursor[0]];
-        let extra = detail.iter().map(|(name,_)| name.size.x+83.).fold(0.,f32::max);
+        let extra = detail.iter().map(|(name,_)| name.size.x+83.).fold(0.,f32::max)
+            + if detail.len() > 2 { 15. } else { 0. };
         let width = (list_width+42.+extra).max(heading_width);
         let screen = vec2(screen_width(),screen_height());
         set_default_camera();
@@ -172,19 +175,17 @@ pub(super) async fn show<'a>(data: &'a BoardData, current: &'a SideStatistics, s
                 draw_texture(im,pos.x+first_col+stat_col-5.,pos.y+y+(31.-im.height())/2.,WHITE);
             }
             draw(&costs[i],20.+first_col+stat_col,y+15.5);
-            if pick && r.contains(mouse) { cursor[0]=i; group=0; detail_first=0; }
+            if pick && r.contains(mouse) {
+                if cursor[0] != i { unit_list = units::List::default(); }
+                cursor[0]=i;
+                group=0;
+            }
         }
         let detail_rect=rect(list_width+20.,54.,extra,155.);
-        if !choosing && detail_rect.contains(mouse) {
-            let wheel=mouse_wheel().1;
-            if wheel<0. { detail_first=(detail_first+1).min(detail.len().saturating_sub(2)); }
-            if wheel>0. { detail_first=detail_first.saturating_sub(1); }
-        }
-        for (j,(name,image)) in detail.iter().skip(detail_first).take(2).enumerate() {
-            let y=54.+j as f32*75.;
-            row(rect(list_width+20.,y,extra,75.),j==0,selected.as_ref());
-            if let Some(im)=image { draw_texture_ex(im,pos.x+list_width+21.,pos.y+y,WHITE,DrawTextureParams {dest_size:Some(vec2(72.,72.)),..Default::default()}); }
-            draw(name,list_width+95.,y+38.);
+        if !detail.is_empty() {
+            if pick && detail_rect.contains(mouse) { group=3; }
+            unit_list.draw(detail, detail_rect, &bar, selected.as_ref(), font, scale,
+                if choosing { Vec2::splat(-1.) } else { mouse }, !choosing && group == 3);
         }
         let mut cell = None;
         for section in 0..2 {
@@ -242,8 +243,12 @@ pub(super) async fn show<'a>(data: &'a BoardData, current: &'a SideStatistics, s
                 set_default_camera();
                 return Ok(());
             }
-            if is_key_pressed(KeyCode::Down) { cursor[group]=(cursor[group]+1).min(if group==0 {4} else {1}); detail_first=0; }
-            if is_key_pressed(KeyCode::Up) { cursor[group]=cursor[group].saturating_sub(1); detail_first=0; }
+            if group < 3 {
+                let previous = cursor[0];
+                if is_key_pressed(KeyCode::Down) { cursor[group]=(cursor[group]+1).min(if group==0 {4} else {1}); }
+                if is_key_pressed(KeyCode::Up) { cursor[group]=cursor[group].saturating_sub(1); }
+                if previous != cursor[0] { unit_list = units::List::default(); }
+            }
         }
         tooltip.draw(cell, mouse, canvas, font, |cell, width| {
             Label::new(&cell.text(stats, locale), true, 15, TEXT, width, font,
