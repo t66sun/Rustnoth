@@ -978,9 +978,8 @@ fn draw_board(view: &Observation, layout: &BoardLayout, art: &mut BoardArt, move
         let pixels = (16. * size / ART_HEX_SIZE).round().max(1.) as u16;
         reach::number(center, &format!("−{}", plan.cost), pixels, Color::from_rgba(255,0,0,255), art.font.as_ref());
     }
-    for (number, at) in plans.numbering() {
-        // whiteboard::manager::draw_numbers places the label just right of the sprite.
-        let center = Vec2::from_array(layout.tile_origin(at)) + vec2(0.8, 0.4) * size;
+    for (number, at, height) in plan_arrows::number_positions(plans.numbering()) {
+        let center = Vec2::from_array(layout.tile_origin(at)) + vec2(0.8, height) * size;
         if !viewport.contains(center.to_array()) { continue; }
         let points = if highlighted == Some(number - 1) { 19. } else { 15. };
         let pixels = (points * size / ART_HEX_SIZE).round().max(1.) as u16;

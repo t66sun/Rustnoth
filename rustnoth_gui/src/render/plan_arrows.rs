@@ -4,6 +4,30 @@ use engine_lite::{fixed_match::move_preview::MovePreview, hex::{Direction, Hex}}
 use macroquad::prelude::*;
 use std::{collections::HashMap, path::{Path, PathBuf}};
 
+/// A move and the next attack can share a staging hex. The native overlay
+/// centers the stack relative to its usual single-label height of 0.4.
+pub(super) fn number_positions(numbers: impl Iterator<Item = (usize, Hex)>)
+    -> impl Iterator<Item = (usize, Hex, f32)>
+{
+    let mut groups: HashMap<Hex, Vec<usize>> = HashMap::new();
+    for (number, at) in numbers {
+        groups.entry(at).or_default().push(number);
+    }
+    groups.into_iter().flat_map(|(at, group)| {
+        let top = 0.5 - 0.1 * group.len() as f32;
+        group.into_iter().enumerate().map(move |(row, number)| (number, at, top + 0.2 * row as f32))
+    })
+}
+
+#[test]
+fn movement_and_attack_numbers_share_a_hex_without_overprinting() {
+    let at = Hex { x: 2, y: 0 };
+    let other = Hex { x: 3, y: 2 };
+    let mut labels: Vec<_> = number_positions([(1, at), (2, other), (3, at)].into_iter()).collect();
+    labels.sort_by_key(|label| label.0);
+    assert_eq!(labels, [(1, at, 0.3), (2, other, 0.4), (3, at, 0.5)]);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Edge { End, Teleport, Neighbor(usize) }
 
