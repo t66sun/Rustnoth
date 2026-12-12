@@ -18,9 +18,12 @@ pub fn destinations(
     is_castle: impl Fn(&str) -> bool,
     occupied: impl Fn(Hex) -> bool,
 ) -> Vec<Hex> {
-    destinations_in_view(leader, map, is_keep, is_castle, |_| true, occupied)
+    let mut hexes = destinations_in_view(leader, map, is_keep, is_castle, |_| true, occupied);
+    hexes.sort_unstable();
+    hexes
 }
 
+/// Native find_vacant_tile visits each castle distance in coordinate order.
 pub(crate) fn destinations_in_view(
     leader: Hex,
     map: &ScenarioMap,
@@ -50,7 +53,7 @@ pub(crate) fn destinations_in_view(
         if hex != leader && !occupied(hex) {
             has_vacancy |= steps <= LAST_VACANCY_SEARCH_STEP;
             if steps <= placement_limit {
-                destinations.push(hex);
+                destinations.push((steps, hex));
             }
         }
         if steps == search_limit {
@@ -70,7 +73,7 @@ pub(crate) fn destinations_in_view(
         return Vec::new();
     }
     destinations.sort_unstable();
-    destinations
+    destinations.into_iter().map(|(_, hex)| hex).collect()
 }
 
 #[cfg(test)]
