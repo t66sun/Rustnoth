@@ -884,8 +884,7 @@ fn draw_board(view: &Observation, layout: &BoardLayout, art: &mut BoardArt, move
     }
     foreground.for_each(draw_foreground);
     art.lighting.flat([0; 3]);
-    let routes = || plans.moves().map(|plan| &plan.route)
-        .chain(movement.route.filter(|route| plans.active && route.turn_ends.len() > 1));
+    let routes = || plans.ghost_routes(movement.route);
     for route in routes() {
         let Some(unit) = view.units.iter().find(|u| u.position == route.steps[0].0 && u.side == view.side) else { continue };
         let Some(sprite) = art.units.get(&unit.type_id).and_then(|s| s.get(&unit.side)).and_then(Option::as_ref) else { continue };
