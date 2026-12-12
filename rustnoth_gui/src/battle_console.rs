@@ -19,6 +19,7 @@ pub(super) enum Reply {
     Clear,
     Coordinates,
     TerrainCodes,
+    Whiteboard,
     Save { name: String, quit: bool },
     Quit,
 }
@@ -35,6 +36,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("show_coordinates", "sc", "Toggle overlaying of x,y coordinates on hexes."),
     ("show_terrain_codes", "tc", "Toggle overlaying of terrain codes on hexes."),
     ("version", "", "Display version information."),
+    ("whiteboard", "wb", "Toggle planning mode."),
 ];
 
 fn find(name: &str) -> Option<(&'static str, &'static str, &'static str)> {
@@ -104,6 +106,7 @@ pub(super) fn dispatch(line: &str, locale: &Locale) -> Reply {
         Some(name @ ("save" | "save_quit")) => Reply::Save { name: argument.into(), quit: name == "save_quit" },
         Some("show_coordinates") => Reply::Coordinates,
         Some("show_terrain_codes") => Reply::TerrainCodes,
+        Some("whiteboard") => Reply::Whiteboard,
         Some("version") => Reply::Text(format!("<{}> {WESNOTH_VERSION}", locale.game("version"))),
         Some("help") => Reply::Text(format!("<{}> {}", locale.game("help"), help(argument.split_whitespace().next().unwrap_or(""), locale))),
         _ => {
@@ -173,6 +176,10 @@ mod tests {
         assert_eq!(dispatch("version", &locale), Reply::Text("<version> 1.18.8".into()));
         assert_eq!(dispatch("sc", &locale), Reply::Coordinates);
         assert_eq!(dispatch("tc", &locale), Reply::TerrainCodes);
+        assert_eq!(dispatch("wb", &locale), Reply::Whiteboard);
+        assert_eq!(dispatch("whiteboard", &locale), Reply::Whiteboard);
+        assert_eq!(dispatch("help wb", &locale),
+            Reply::Text("<help> whiteboard - Toggle planning mode.\nAlias: wb".into()));
         assert_eq!(dispatch("clear", &locale), Reply::Clear);
         assert_eq!(dispatch("wq  North bridge", &locale), Reply::Save { name:"North bridge".into(), quit:true });
         assert_eq!(dispatch("q!", &locale), Reply::Quit);
