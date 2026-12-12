@@ -1,6 +1,14 @@
-//! Unexecuted movement orders belong to the local player for the current turn.
+//! Unexecuted orders belong to the local player for the current turn.
 use super::Session;
-use engine_lite::{fixed_match::{Action, FixedMatch, MatchState, move_preview::{MovePreview, PlannedMover}}, hex::Hex, turn::Turn};
+use engine_lite::{
+    board::AttackChoice,
+    fixed_match::{
+        Action, FixedMatch, MatchState, attack_preview::AttackPreview,
+        move_preview::{MovePreview, PlannedMover},
+    },
+    hex::Hex,
+    turn::Turn,
+};
 
 pub struct PlannedMove {
     mover: PlannedMover,
@@ -11,13 +19,92 @@ pub struct PlannedMove {
 
 impl PlannedMove {
     fn action(&self) -> Action { Action::Move { from: self.from, to: self.to } }
-    fn touches(&self, at: Hex) -> bool { self.from == at || self.to == at }
+
+    fn refresh(&mut self, game: &FixedMatch<'_>, legal: &[Action]) -> bool {
+        if !legal.contains(&self.action()) || game.planned_mover(self.from).as_ref() != Some(&self.mover) {
+            return false;
+        }
+        let Some(route) = game.move_preview(self.from, self.to) else { return false };
+        self.route = route;
+        true
+    }
+}
+
+enum PlannedAction {
+    Move(PlannedMove),
+    Attack {
+        approach: Option<PlannedMove>,
+        preview: AttackPreview,
+        advancement: Option<String>,
+    },
+}
+
+/// A move into attack range and its follow-up count as one whiteboard order.
+pub struct Execution {
+    pub action: Action,
+    pub after_walk: Option<(AttackPreview, Option<String>)>,
+    pub advancement: Option<String>,
+}
+
+impl Execution {
+    fn single(action: Action) -> Self {
+        Self { action, after_walk: None, advancement: None }
+    }
+}
+
+impl PlannedAction {
+    fn movement(&self) -> Option<&PlannedMove> {
+        match self {
+            Self::Move(plan) => Some(plan),
+            Self::Attack { approach, .. } => approach.as_ref(),
+        }
+    }
+
+    fn origin(&self) -> Hex {
+        match self {
+            Self::Move(plan) => plan.from,
+            Self::Attack { approach, preview, .. } => approach.as_ref().map_or(preview.choice.from, |plan| plan.from),
+        }
+    }
+
+    fn touches(&self, at: Hex) -> bool {
+        self.origin() == at || self.movement().is_some_and(|plan| plan.to == at)
+            || matches!(self, Self::Attack { preview, .. } if preview.choice.to == at)
+    }
+
+    fn refresh(&mut self, game: &FixedMatch<'_>, legal: &[Action]) -> bool {
+        match self {
+            Self::Move(plan) => plan.refresh(game, legal),
+            Self::Attack { approach: Some(plan), preview, .. } => {
+                plan.refresh(game, legal) && preview.matches_from(game, plan.from)
+            }
+            Self::Attack { approach: None, preview, .. } => {
+                legal.contains(&Action::Attack(preview.choice)) && preview.matches_current(game)
+            }
+        }
+    }
+
+    fn execute(self) -> Execution {
+        match self {
+            Self::Move(plan) => Execution::single(plan.action()),
+            Self::Attack { approach: Some(plan), preview, advancement } => Execution {
+                action: plan.action(),
+                after_walk: Some((preview, advancement)),
+                advancement: None,
+            },
+            Self::Attack { approach: None, preview, advancement } => Execution {
+                action: Action::Attack(preview.choice),
+                after_walk: None,
+                advancement,
+            },
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct Whiteboard {
     pub active: bool,
-    moves: Vec<PlannedMove>,
+    orders: Vec<PlannedAction>,
     turn: Option<Turn>,
     batch: Option<AfterMoves>,
 }
@@ -26,39 +113,58 @@ pub struct Whiteboard {
 pub enum AfterMoves { Stop, EndTurn }
 
 impl Whiteboard {
-    pub fn moves(&self) -> &[PlannedMove] { &self.moves }
+    pub fn is_empty(&self) -> bool { self.orders.is_empty() }
+
+    pub fn moves(&self) -> impl Iterator<Item = &PlannedMove> {
+        self.orders.iter().filter_map(PlannedAction::movement)
+    }
+
+    pub fn attacks(&self) -> impl Iterator<Item = AttackChoice> + '_ {
+        self.orders.iter().filter_map(|order| match order {
+            PlannedAction::Attack { preview, .. } => Some(preview.choice),
+            PlannedAction::Move(_) => None,
+        })
+    }
+
+    fn store(&mut self, order: PlannedAction) {
+        if let Some(existing) = self.orders.iter_mut().find(|other| other.origin() == order.origin()) {
+            *existing = order;
+        } else {
+            self.orders.push(order);
+        }
+    }
 
     fn target(&self, selected: Option<Hex>, hovered: Option<Hex>) -> Option<usize> {
         [selected, hovered].into_iter().flatten()
-            .find_map(|at| self.moves.iter().position(|plan| plan.touches(at)))
+            .find_map(|at| self.orders.iter().position(|plan| plan.touches(at)))
     }
 
     pub fn delete(&mut self, selected: Option<Hex>, hovered: Option<Hex>) {
-        if let Some(index) = self.target(selected, hovered) { self.moves.remove(index); }
-        else { self.moves.pop(); }
+        if let Some(index) = self.target(selected, hovered) { self.orders.remove(index); }
+        else { self.orders.pop(); }
     }
 
     pub fn hovered_index(&self, at: Option<Hex>) -> Option<usize> { self.target(None, at) }
 
     pub fn reorder(&mut self, at: Option<Hex>, earlier: bool) {
         let Some(index) = self.hovered_index(at) else { return };
-        let next = if earlier { index.saturating_sub(1) } else { (index+1).min(self.moves.len()-1) };
-        self.moves.swap(index, next);
+        let next = if earlier { index.saturating_sub(1) } else { (index+1).min(self.orders.len()-1) };
+        self.orders.swap(index, next);
     }
 
-    pub fn take_move(&mut self, selected: Option<Hex>, hovered: Option<Hex>) -> Option<Action> {
-        if self.moves.is_empty() { return None; }
+    pub fn take_action(&mut self, selected: Option<Hex>, hovered: Option<Hex>) -> Option<Execution> {
+        if self.is_empty() { return None; }
         let index = self.target(selected, hovered).unwrap_or(0);
-        Some(self.moves.remove(index).action())
+        Some(self.orders.remove(index).execute())
     }
 
     pub fn start_batch(&mut self, after: AfterMoves) { self.batch = Some(after); }
     pub fn stop_batch(&mut self) { self.batch = None; }
-    pub fn next_batch_action(&mut self) -> Option<Action> {
+    pub fn next_batch_action(&mut self) -> Option<Execution> {
         let after = self.batch?;
-        if let Some(action) = self.take_move(None, None) { return Some(action); }
+        if let Some(action) = self.take_action(None, None) { return Some(action); }
         self.stop_batch();
-        (after == AfterMoves::EndTurn).then_some(Action::EndTurn)
+        (after == AfterMoves::EndTurn).then(|| Execution::single(Action::EndTurn))
     }
 
     pub(super) fn refresh(&mut self, game: &FixedMatch<'_>, legal: &[Action]) {
@@ -70,29 +176,41 @@ impl Whiteboard {
             *self = Self { turn, ..Self::default() };
             return;
         }
-        let previous = self.moves.len();
-        self.moves.retain_mut(|plan| {
-            if !legal.contains(&plan.action()) || game.planned_mover(plan.from).as_ref() != Some(&plan.mover) { return false; }
-            let Some(route) = game.move_preview(plan.from, plan.to) else { return false };
-            plan.route = route;
-            true
-        });
-        if self.moves.len() != previous { self.stop_batch(); }
+        let previous = self.orders.len();
+        self.orders.retain_mut(|plan| plan.refresh(game, legal));
+        if self.orders.len() != previous { self.stop_batch(); }
     }
 }
 
 impl Session<'_> {
-    pub fn plan_move(&mut self, from: Hex, to: Hex) -> bool {
+    fn planned_move(&self, from: Hex, to: Hex) -> Option<PlannedMove> {
         if !self.whiteboard.active || !self.legal_actions().contains(&Action::Move { from, to })
-            || self.whiteboard.moves.iter().any(|other| other.from != from && other.to == to) {
-            return false;
+            || self.whiteboard.moves().any(|other| other.from != from && other.to == to) {
+            return None;
         }
-        let Some(route) = self.game.move_preview(from, to) else { return false };
-        let Some(mover) = self.game.planned_mover(from) else { return false };
-        let plan = PlannedMove { mover, from, to, route };
-        if let Some(existing) = self.whiteboard.moves.iter_mut().find(|order| order.from == from) {
-            *existing = plan;
-        } else { self.whiteboard.moves.push(plan); }
+        let route = self.game.move_preview(from, to)?;
+        let mover = self.game.planned_mover(from)?;
+        Some(PlannedMove { mover, from, to, route })
+    }
+
+    pub fn plan_move(&mut self, from: Hex, to: Hex) -> bool {
+        let Some(plan) = self.planned_move(from, to) else { return false };
+        self.whiteboard.store(PlannedAction::Move(plan));
+        true
+    }
+
+    pub fn plan_attack(&mut self, choice: AttackChoice, advancement: Option<String>) -> bool {
+        if !self.whiteboard.active { return false; }
+        let Some(route) = self.hovered_attack() else { return false };
+        let Some(preview) = route.weapons.iter().find(|row| row.choice == choice) else { return false };
+        let approach = if route.origin == route.staging {
+            if !self.legal_actions().contains(&Action::Attack(choice)) { return false; }
+            None
+        } else {
+            let Some(plan) = self.planned_move(route.origin, route.staging) else { return false };
+            Some(plan)
+        };
+        self.whiteboard.store(PlannedAction::Attack { approach, preview: preview.clone(), advancement });
         true
     }
 }
@@ -149,28 +267,28 @@ type=Scout
         assert!(session.plan_move(b,y));
         assert!(!session.plan_move(b,x));
         assert!(!session.plan_move(a,Hex{x:-1,y:0}));
-        assert_eq!(session.whiteboard.moves.len(), 2);
+        assert_eq!(session.whiteboard.orders.len(), 2);
         session.whiteboard.reorder(Some(y), true);
-        assert_eq!(session.whiteboard.moves[0].from,b);
+        assert_eq!(session.whiteboard.orders[0].origin(),b);
         session.whiteboard.reorder(Some(x), true);
-        assert_eq!(session.whiteboard.moves[0].route.steps.last().unwrap().0, x);
+        assert_eq!(session.whiteboard.moves().next().unwrap().route.steps.last().unwrap().0, x);
         assert!(has_unit(&session,a) && has_unit(&session,b) && !has_unit(&session,x));
         assert!(session.history().is_empty());
         session.whiteboard.delete(None,Some(x));
-        assert_eq!(session.whiteboard.moves[0].from,b);
+        assert_eq!(session.whiteboard.orders[0].origin(),b);
         assert!(session.plan_move(a,x));
         session.whiteboard.active = false;
-        let order = session.whiteboard.take_move(None,Some(x)).unwrap();
+        let order = session.whiteboard.take_action(None,Some(x)).unwrap().action;
         assert_eq!(order,Action::Move {from:a,to:x});
         session.apply(order).unwrap();
         assert!(has_unit(&session,x) && has_unit(&session,b));
         session.whiteboard.start_batch(AfterMoves::EndTurn);
-        let order = session.whiteboard.next_batch_action().unwrap();
+        let order = session.whiteboard.next_batch_action().unwrap().action;
         assert_eq!(order,Action::Move {from:b,to:y});
         session.apply(order).unwrap();
         assert!(has_unit(&session,y));
-        assert_eq!(session.whiteboard.next_batch_action(),Some(Action::EndTurn));
+        assert_eq!(session.whiteboard.next_batch_action().unwrap().action,Action::EndTurn);
         session.apply(Action::EndTurn).unwrap();
-        assert!(session.whiteboard.moves.is_empty() && !session.whiteboard.active);
+        assert!(session.whiteboard.is_empty() && !session.whiteboard.active);
     }
 }
