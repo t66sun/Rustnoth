@@ -145,6 +145,13 @@ pub(super) async fn show(data: &BoardData, options: &[ActionOption], side: usize
     }
 }
 
+fn filter_text(query: &mut String, opening: bool, editing: bool, typed: impl Iterator<Item = char>) {
+    // Drain the shortcut's character before the focused filter accepts typing.
+    for ch in typed {
+        if !opening && editing && !ch.is_control() { query.push(ch); }
+    }
+}
+
 pub(super) async fn create(data: &BoardData, side: usize, locale: &mut Locale) -> Option<DebugUnit> {
     let rows = data.scenario.creatable_units().map(|kind| {
         let id = kind.id.as_str();
@@ -183,6 +190,7 @@ async fn choose<T: Copy>(data: &BoardData, mut rows: Vec<Entry<'_, T>>, side: us
     let mut cursor = 0usize;
     let mut first = 0usize;
     let mut editing = create.is_some();
+    let mut opening = create.is_some();
     let mut last_click = None;
     let backdrop = dialog::Backdrop::capture(FilterMode::Linear);
     next_frame().await;
@@ -227,15 +235,9 @@ async fn choose<T: Copy>(data: &BoardData, mut rows: Vec<Entry<'_, T>>, side: us
         if editing && is_key_pressed(KeyCode::Backspace) {
             query.pop();
         }
-        while let Some(c) = get_char_pressed() {
-            if editing
-                && !c.is_control()
-                && !is_key_down(KeyCode::LeftControl)
-                && !is_key_down(KeyCode::RightControl)
-            {
-                query.push(c);
-            }
-        }
+        filter_text(&mut query, std::mem::take(&mut opening),
+            editing && !is_key_down(KeyCode::LeftControl) && !is_key_down(KeyCode::RightControl),
+            std::iter::from_fn(get_char_pressed));
         if query != previous_query {
             matches = filtered(&rows, &query);
             cursor = 0;
@@ -512,6 +514,17 @@ async fn choose<T: Copy>(data: &BoardData, mut rows: Vec<Entry<'_, T>>, side: us
 mod tests {
     use super::*;
     use engine_lite::{hex::Hex, wml};
+
+    #[test]
+    fn create_filter_discards_the_opening_shortcut_but_accepts_a_typed_c() {
+        let mut query = String::new();
+        let mut launch = "C".chars();
+        filter_text(&mut query, true, true, &mut launch);
+        assert_eq!(launch.next(), None);
+        assert!(query.is_empty());
+        filter_text(&mut query, false, true, "Cavalry".chars());
+        assert_eq!(query, "Cavalry");
+    }
 
     #[test]
     fn filtered_recruit_uses_the_exact_referee_action_and_catalog_price() {
