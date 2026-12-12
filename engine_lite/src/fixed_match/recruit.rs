@@ -146,6 +146,14 @@ impl FixedMatch<'_> {
         (cost <= self.gold[turn.side - 1].saturating_sub(reserved)).then_some(cost)
     }
 
+    /// Quote a veteran's own recall fee, or the side default, after earlier orders.
+    pub fn planned_recall(&self, id: &str, reserved: i64) -> Option<super::RecallInfo<'_>> {
+        let super::MatchState::Playing(turn) = self.state else { return None };
+        let veteran = self.recall_info(id)?;
+        let gold = self.gold[turn.side - 1].saturating_sub(reserved);
+        (i64::from(veteran.cost) <= gold).then_some(veteran)
+    }
+
     fn leader_castle(
         &self,
         leader: Hex,
