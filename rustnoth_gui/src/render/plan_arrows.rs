@@ -51,15 +51,21 @@ impl Art {
 
     pub fn draw(&mut self, route: &MovePreview, layout: &BoardLayout, viewport: Viewport, side: usize,
         palette: Option<&TeamColors>, focus: bool) {
-        if route.steps.len() < 2 { return; }
+        for steps in route.legs().filter(|leg| leg.len() > 1) {
+            self.draw_leg(steps, layout, viewport, side, palette, focus);
+        }
+    }
+
+    fn draw_leg(&mut self, steps: &[(Hex, u32)], layout: &BoardLayout, viewport: Viewport, side: usize,
+        palette: Option<&TeamColors>, focus: bool) {
         let size = layout.tile_size();
-        for (i, &(at, _)) in route.steps.iter().enumerate() {
+        for (i, &(at, _)) in steps.iter().enumerate() {
             let [x,y] = layout.tile_origin(at);
             if !super::visible_rect(viewport, vec2(x,y), Vec2::splat(size)) { continue; }
             let piece = Piece {
-                enter: Edge::from(at, i.checked_sub(1).and_then(|j| route.steps.get(j))),
-                exit: Edge::from(at, route.steps.get(i+1)),
-                pre_end: i+2 == route.steps.len(),
+                enter: Edge::from(at, i.checked_sub(1).and_then(|j| steps.get(j))),
+                exit: Edge::from(at, steps.get(i+1)),
+                pre_end: i+2 == steps.len(),
             };
             let texture = self.textures.entry((piece,side,focus)).or_insert_with(|| {
                 let style = if focus { "focus" } else { "standard" };
@@ -68,6 +74,26 @@ impl Art {
             if let Some(texture) = texture {
                 draw_centered(texture, vec2(x+size/2.,y+size/2.), size, Some(viewport));
             }
+        }
+    }
+}
+
+// whiteboard/move.cpp uses the lower center of each future destination hex.
+pub(super) fn draw_turns(route: &MovePreview, layout: &BoardLayout, viewport: Viewport, font: Option<&Font>) {
+    let size = layout.tile_size();
+    let font_size = (17. * size / super::ART_HEX_SIZE).round().max(1.) as u16;
+    for (index, &end) in route.turn_ends.iter().enumerate().skip(1) {
+        let [x, y] = layout.tile_origin(route.steps[end].0);
+        let center = vec2(x + size * 0.5, y + size * 0.8);
+        if !viewport.contains(center.to_array()) { continue; }
+        let label = (index + 1).to_string();
+        let text = measure_text(&label, font, font_size, 1.);
+        let left = center.x - text.width / 2.;
+        let baseline = center.y + text.offset_y - text.height / 2.;
+        for (dx, dy, color) in [(-1., 0., BLACK), (1., 0., BLACK), (0., -1., BLACK), (0., 1., BLACK),
+            (0., 0., Color::from_rgba(221, 221, 221, 255))]
+        {
+            draw_text_ex(&label, left + dx, baseline + dy, TextParams { font, font_size, color, ..Default::default() });
         }
     }
 }

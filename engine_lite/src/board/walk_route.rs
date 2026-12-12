@@ -70,6 +70,7 @@ pub(super) fn find(
     from: Hex,
     to: Hex,
     moves: u32,
+    refill: Option<u32>,
     villages: &[Hex],
     tile_at: impl Fn(Hex) -> Option<(MovementTile, u8)>,
 ) -> Option<Vec<(Hex, u32)>> {
@@ -102,20 +103,28 @@ pub(super) fn find(
             }
             let Some((tile, hit_chance)) = tile_at(next) else { continue };
             let cost = tile.cost.get();
-            if tile.occupancy == Occupancy::Enemy || cost >= 99 || cost > remaining {
+            if tile.occupancy == Occupancy::Enemy || cost >= 99 {
                 continue;
             }
-            let movement = if tile.stops_movement { remaining } else { cost };
+            // In the whiteboard's longer search, pay the unspent points for
+            // waiting before entering a hex too expensive for this turn.
+            let (available, wait) = if cost > remaining {
+                let Some(fresh) = refill.filter(|&points| points >= cost) else { continue };
+                (fresh, remaining)
+            } else {
+                (remaining, 0)
+            };
+            let movement = if tile.stops_movement { available } else { cost };
             let penalty = u32::from(hit_chance) + u32::from(tile.occupancy == Occupancy::Ally);
-            let added = f64::from(movement) + f64::from(penalty) / 10_000.0;
+            let added = f64::from(wait) + f64::from(movement) + f64::from(penalty) / 10_000.0;
             let candidate = spent + added;
-            if candidate >= threshold || candidate as u32 > moves {
+            if candidate >= threshold || (refill.is_none() && candidate as u32 > moves) {
                 continue;
             }
             let was_open = old.is_some_and(|node| node.open);
             visits.insert(next, Visit {
                 spent: candidate,
-                moves_left: remaining - movement,
+                moves_left: available - movement,
                 estimate: candidate + heuristic(next, to, villages),
                 previous: Some(current),
                 open: true,
@@ -156,7 +165,7 @@ mod tests {
         let north = Hex { x: 1, y: 0 };
         let south = Hex { x: 1, y: 1 };
         let to = Hex { x: 2, y: 1 };
-        let fork = |south_hit_chance, south_occupancy| find(from, to, 2, &[], |hex| {
+        let fork = |south_hit_chance, south_occupancy| find(from, to, 2, None, &[], |hex| {
             if ![north, south, to].contains(&hex) {
                 return None;
             }

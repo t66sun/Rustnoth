@@ -884,13 +884,18 @@ fn draw_board(view: &Observation, layout: &BoardLayout, art: &mut BoardArt, move
     }
     foreground.for_each(draw_foreground);
     art.lighting.flat([0; 3]);
-    for plan in plans.moves() {
-        let Some(unit) = view.units.iter().find(|u| u.position == plan.from && u.side == view.side) else { continue };
+    let routes = || plans.moves().map(|plan| &plan.route)
+        .chain(movement.route.filter(|route| plans.active && route.turn_ends.len() > 1));
+    for route in routes() {
+        let Some(unit) = view.units.iter().find(|u| u.position == route.steps[0].0 && u.side == view.side) else { continue };
         let Some(sprite) = art.units.get(&unit.type_id).and_then(|s| s.get(&unit.side)).and_then(Option::as_ref) else { continue };
-        let center = raised(&unit.type_id, plan.to, plan.to, 0.) + Vec2::splat(size * 0.5);
-        if let Some(rect) = sprite_rect(center, sprite.size(), size, Some(viewport)) {
-            let dir = plan.route.steps.iter().rev().nth(1).and_then(|(at,_)| at.direction_to(plan.to));
-            sprite.draw(rect, Color::new(1.,1.,1.,0.5), dir.is_some_and(standing::west));
+        for leg in route.legs().filter(|leg| leg.len() > 1) {
+            let to = leg[leg.len()-1].0;
+            let center = raised(&unit.type_id, to, to, 0.) + Vec2::splat(size * 0.5);
+            if let Some(rect) = sprite_rect(center, sprite.size(), size, Some(viewport)) {
+                let dir = leg[leg.len()-2].0.direction_to(to);
+                sprite.draw(rect, Color::new(1.,1.,1.,0.5), dir.is_some_and(standing::west));
+            }
         }
     }
     if let Some(index) = moving.and_then(|at| view.units.iter().position(|unit| unit.position == at)) {
@@ -959,6 +964,9 @@ fn draw_board(view: &Observation, layout: &BoardLayout, art: &mut BoardArt, move
         raised(unit.map_or("", |u| &u.type_id), at, at, 0.0)
     }); }
     if let Some(route) = movement.route { art.footsteps.draw_mark(layout, route, art.font.as_ref()); }
+    for route in routes() {
+        plan_arrows::draw_turns(route, layout, viewport, art.font.as_ref());
+    }
     if let (Some(color), Some(texture)) = (art.linger_color, art.linger.as_ref()) {
         // LAYER_LINGER_OVERLAY is painted after unit bars, fog and shroud.
         // Its coverage only depends on the public map dimensions.
