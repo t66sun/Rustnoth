@@ -29,7 +29,7 @@ pub(crate) use heal::HealUnit;
 mod recall_filter;
 mod veterans;
 pub(crate) use veterans::Veteran;
-mod walk_route;
+pub(crate) mod walk_route;
 pub use attack::{Attack, AttackChoice, AttackError, StrikeModifiers};
 pub(crate) use attack::{StrikeRole, combatant, within_range};
 
@@ -874,7 +874,7 @@ impl<'rules> Battlefield<'rules> {
         )?.ok_or(MoveError::Unreachable(to))
     }
 
-    fn search_walking_map<'board, T>(
+    pub(crate) fn search_walking_map<'board, T>(
         &'board self,
         active_side: usize,
         from: Hex,

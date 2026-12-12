@@ -723,6 +723,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 }
             }
             Some(map_menus::Command::Planning(active)) => {
+                if selection.unit().is_some_and(|at| session.whiteboard.ghost_at(at)) { selection.clear(); }
                 session.whiteboard.active = !active;
                 art.announce_planning(!active, &data.wesnoth_root, &locale);
                 menu = None;
@@ -735,7 +736,9 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
                 planned_action = session.whiteboard.take_action(selection.unit(), hovered);
             }
             Some(map_menus::Command::DeletePlan) => {
+                let ghost = selection.unit().is_some_and(|at| session.whiteboard.ghost_at(at));
                 session.whiteboard.delete(selection.unit(), hovered);
+                if ghost { selection.clear(); }
             }
             Some(map_menus::Command::MovePlanUp) => session.whiteboard.reorder(hovered, true),
             Some(map_menus::Command::MovePlanDown) => session.whiteboard.reorder(hovered, false),
@@ -998,18 +1001,26 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             && let Some(observation) = session.observation()
             && let Some(position) = under_mouse
         {
-            let movement = select_move(&mut selection, position, observation, session.legal_actions());
+            let movement = if selection.select_planned(position, &session.whiteboard) {
+                None
+            } else if let Some(from) = selection.unit().filter(|&at| session.whiteboard.ghost_at(at))
+                && session.hovered_move().is_some() && session.hovered_attack().is_none() {
+                Some(Action::Move { from, to: position })
+            } else {
+                select_move(&mut selection, position, observation, session.legal_actions())
+            };
             selected_student = data.lesson.is_some() && selection.unit() == Some(position)
                 && observation.units.iter().any(|unit| unit.side == observation.side && unit.can_recruit && unit.position == position);
             let approach = session.hovered_attack().filter(|plan| plan.target == position);
             menu = if let Some(plan) = approach {
-                let attacker = observation.units.iter().find(|unit| unit.position == plan.origin);
+                let source = session.whiteboard.source_of(plan.origin);
+                let attacker = observation.units.iter().find(|unit| unit.position == source);
                 let options = plan.weapons.iter().map(|row| rustnoth_gui::choices::ActionOption {
                     label: attacker.and_then(|unit| data.assets.weapon_name(&unit.type_id, row.choice.weapon))
                         .map_or_else(|| format!("Weapon {}", row.choice.weapon + 1), str::to_owned),
                     action: Action::Attack(row.choice),
                 }).collect();
-                menu::Menu::new(position, options, |_| session.advancement_choices(plan.origin))
+                menu::Menu::new(position, options, |_| session.advancement_choices(source))
             } else if movement.is_some() {
                 None
             } else if session.whiteboard.active {
@@ -1029,7 +1040,7 @@ async fn play_board(mut data: BoardData, players: Players, journey: Option<(&cam
             if let Some(attack_menu) = menu.as_mut()
                 && let Action::Attack(choice) = attack_menu.focused_action()
             {
-                let origin = approach.map_or(choice.from, |plan| plan.origin);
+                let origin = approach.map_or(choice.from, |plan| session.whiteboard.source_of(plan.origin));
                 let previews = approach.map_or_else(|| session.attack_previews(choice.from, choice.to), |plan| plan.weapons.clone());
                 attack_dialog = render::attack_dialog::AttackDialog::new(observation, origin, previews, &data.assets, &mut art, &data.wesnoth_root);
                 if attack_dialog.is_none() { menu = None; }

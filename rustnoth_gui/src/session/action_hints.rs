@@ -22,12 +22,16 @@ impl ActionHints {
         self.current = false;
     }
 
+    pub(super) fn is_current(&self, selected: Option<Hex>) -> bool {
+        self.current && self.selected == selected
+    }
+
     pub(super) fn update<'a>(
         &mut self,
         selected: Option<Hex>,
         actions: impl IntoIterator<Item = &'a Action>,
     ) {
-        if self.current && self.selected == selected {
+        if self.is_current(selected) {
             return;
         }
 

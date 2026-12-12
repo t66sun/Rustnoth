@@ -11,6 +11,12 @@ impl Selection {
         self.unit
     }
 
+    pub fn select_planned(&mut self, position: Hex, plans: &crate::session::whiteboard::Whiteboard) -> bool {
+        if !plans.ghost_at(position) { return false; }
+        self.unit = Some(position);
+        true
+    }
+
     /// Selects a friendly unit without disturbing the selection on an empty or enemy hex.
     pub fn select_own(&mut self, position: Hex, observation: &Observation) -> bool {
         let is_own_unit = observation

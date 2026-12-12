@@ -1,5 +1,6 @@
 //! Orders belong to the planning side. Only the current turn's legs are executable.
 mod routes;
+mod continuation;
 use super::Session;
 mod placement;
 pub use placement::PlannedPlacement;
@@ -155,8 +156,9 @@ impl Whiteboard {
     }
 
     fn store(&mut self, order: PlannedAction) {
-        if let Some(existing) = self.orders.iter_mut().find(|other| other.origin() == order.origin()) {
-            *existing = order;
+        if let Some(index) = self.orders.iter().position(|other| other.origin() == order.origin()) {
+            self.discard(index);
+            self.orders.insert(index, order);
         } else {
             self.orders.push(order);
         }
@@ -168,7 +170,7 @@ impl Whiteboard {
     }
 
     pub fn delete(&mut self, selected: Option<Hex>, hovered: Option<Hex>) {
-        if let Some(index) = self.target(selected, hovered) { self.orders.remove(index); }
+        if let Some(index) = self.target(selected, hovered) { self.discard(index); }
         else { self.orders.pop(); }
     }
 
@@ -177,13 +179,16 @@ impl Whiteboard {
     pub fn reorder(&mut self, at: Option<Hex>, earlier: bool) {
         let Some(index) = self.hovered_index(at) else { return };
         let next = if earlier { index.saturating_sub(1) } else { (index+1).min(self.orders.len()-1) };
-        self.orders.swap(index, next);
+        if self.first_dependency(index) != self.first_dependency(next) {
+            self.orders.swap(index, next);
+        }
     }
 
     pub fn take_action(&mut self, selected: Option<Hex>, hovered: Option<Hex>) -> Option<Execution> {
         let index = [selected, hovered].into_iter().flatten()
             .find_map(|at| self.orders.iter().position(|order| order.ready() && order.touches(at)))
             .or_else(|| self.orders.iter().position(PlannedAction::ready))?;
+        let index = self.first_dependency(index);
         if let PlannedAction::Move(plan) = &mut self.orders[index] && plan.route.turn_ends.len() > 1 {
             let action = plan.action();
             plan.defer_remainder();
@@ -212,14 +217,22 @@ impl Whiteboard {
         }
         let previous = self.orders.len();
         let mut reserved = 0;
-        self.orders.retain_mut(|order| {
-            if !order.refresh(game, legal) { return false; }
-            if let PlannedAction::Placement(plan) = order {
-                if !plan.affordable(game, reserved) { return false; }
-                reserved += plan.cost;
+        let mut invalidated = std::collections::HashSet::new();
+        for mut order in std::mem::take(&mut self.orders) {
+            let valid = !invalidated.contains(&order.origin()) && match self.projected(game, order.origin()) {
+                Some(position) => order.refresh_after(game, position),
+                None => order.refresh(game, legal),
+            };
+            if valid {
+                if let PlannedAction::Placement(plan) = &mut order {
+                    if !plan.affordable(game, reserved) { continue; }
+                    reserved += plan.cost;
+                }
+                self.orders.push(order);
+            } else if let PlannedAction::Move(plan) = order {
+                invalidated.insert(plan.to);
             }
-            true
-        });
+        }
         if self.orders.len() != previous { self.stop_batch(); }
     }
 }
@@ -227,7 +240,11 @@ impl Whiteboard {
 impl Session<'_> {
     fn planned_move(&self, from: Hex, to: Hex) -> Option<PlannedMove> {
         if !self.whiteboard.active { return None; }
-        let plan = PlannedMove::new(&self.game, self.legal_actions(), from, to)?;
+        let plan = if let Some(position) = self.whiteboard.projected(&self.game, from) {
+            PlannedMove::followup(&self.game, position, from, to)?
+        } else {
+            PlannedMove::new(&self.game, self.legal_actions(), from, to)?
+        };
         if self.whiteboard.placements().any(|order| plan.stops_at(order.to))
             || self.whiteboard.moves().any(|other| other.from != from && plan.conflicts(other)) {
             return None;
@@ -246,7 +263,11 @@ impl Session<'_> {
         let Some(route) = self.hovered_attack() else { return false };
         let Some(preview) = route.weapons.iter().find(|row| row.choice == choice) else { return false };
         let approach = if route.origin == route.staging {
-            if !self.legal_actions().contains(&Action::Attack(choice)) { return false; }
+            if !self.legal_actions().contains(&Action::Attack(choice))
+                && !self.whiteboard.projected(&self.game, route.origin)
+                    .is_some_and(|position| preview.matches_from(&self.game, position.origin())) {
+                return false;
+            }
             None
         } else {
             let Some(plan) = self.planned_move(route.origin, route.staging) else { return false };
